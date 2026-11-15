@@ -810,6 +810,14 @@ after the real write and before verification reads it back."
       (should (string-match-p "8\\. Outline" text))
       (should (string-match-p "9\\. Git Sync" text)))))
 
+(ert-deftest supertag-hardening-test-doctor-is-a-command ()
+  "`M-x supertag-doctor' exists, and its Lisp contract is unchanged.
+The defun carried no interactive form, so only `M-: (supertag-doctor)'
+worked; the autoload flag alone cannot make a non-command callable."
+  (should (commandp 'supertag-doctor))
+  (should (equal '(interactive "P") (interactive-form 'supertag-doctor)))
+  (should (bufferp (supertag-doctor t))))
+
 ;;; --- 5. Cross-machine presence (advisory) ---
 
 (defun supertag-hardening-test--write-presence-file (host seconds-ago &optional pid)

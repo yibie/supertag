@@ -145,5 +145,5 @@ no effect.
 3. open one or two old notes and confirm titles, tags and properties; run a query or view you
    use often;
 4. if you renamed the package or the directory, confirm the data directory points at the right
-   place (`M-: (supertag-doctor)` shows the current state);
+   place (`M-x supertag-doctor` shows the current state);
 5. afterwards the snapshots stay in the backup directory — keep them as long as you like.

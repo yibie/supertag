@@ -22,7 +22,8 @@
 ;; command is always safe to run.
 
 
-;; Commands: none; Lisp entrypoint: supertag-doctor (&optional report-only).
+;; Commands: supertag-doctor.
+;; Lisp entrypoint: supertag-doctor (&optional report-only).
 ;; Dependencies: supertag-git, cl-lib, supertag-core-persistence, supertag-core-store. Guarded
 ;; repair capability: supertag-sync-cleanup-database from supertag-services-sync.
 ;;; Code:
@@ -521,19 +522,27 @@ and backups.
 
 With non-nil REPORT-ONLY (or when running in batch mode,
 see `noninteractive'), only the report is produced and no repairs are
-offered. Otherwise, after the report, a series of known-safe repair
-commands are offered one at a time via `y-or-n-p', skipping any that
-are not currently available (not `fboundp')."
+offered. Otherwise the report is shown first, then a series of known-safe
+repair commands are offered one at a time via `y-or-n-p', skipping any that
+are not currently available (not `fboundp').
+
+Interactively, \[universal-argument] asks for the report alone."
+  (interactive "P")
   (let* ((report-only (or report-only noninteractive))
          (buf (get-buffer-create supertag-doctor--buffer-name)))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
-        (supertag-doctor--build-report)
-        (unless report-only
-          (supertag-doctor--run-repairs)))
+        (supertag-doctor--build-report))
       (goto-char (point-min)))
+    ;; Show what was found before asking anything: the repairs are prompted
+    ;; with `y-or-n-p', and a user who cannot see the report is answering
+    ;; blind.
     (unless noninteractive
       (display-buffer buf))
+    (unless report-only
+      (with-current-buffer buf
+        (let ((inhibit-read-only t))
+          (supertag-doctor--run-repairs))))
     buf))
 
 (provide 'supertag-doctor)

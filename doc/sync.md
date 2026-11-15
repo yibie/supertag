@@ -162,7 +162,7 @@ unknown vocabulary is rejected with the rule ID.
 - Loading and saving prefer the newer on-disk revision: when the disk is newer and this session
   has unsaved changes, Supertag refuses to overwrite and says so; a clean session checks every
   `supertag-db-follow-interval` (30 seconds by default) and switches to the newer revision
-  automatically. `M-: (supertag-doctor)` shows database, guard and conflict state.
+  automatically. `M-x supertag-doctor` shows database, guard and conflict state.
 - Two Emacsen writing the same database file at the same time are not protected: the presence
   file is only a heads-up (on by default, `supertag-presence-enable`), not a lock. Relaying the
   database through a sync service (Dropbox/iCloud) is still "whole file, last writer wins" —

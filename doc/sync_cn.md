@@ -136,7 +136,7 @@ Git 层**不复制整个数据库**：Org 文本和 `.supertag-metadata.eld` 一
   再替换数据库。
 - 载入与保存以较新的磁盘版本为先：磁盘版本更新而这个会话有未保存改动时，Supertag
   拒绝覆盖并提示；干净的会话每 `supertag-db-follow-interval`（默认 30 秒）检查一次，
-  自动切到较新版本。`M-: (supertag-doctor)` 可以看数据库、守卫与冲突的现状。
+  自动切到较新版本。`M-x supertag-doctor` 可以看数据库、守卫与冲突的现状。
 - 多机同时开 Emacs 写同一个数据库文件不在保护范围内：presence 文件只是提醒（默认
   开启，`supertag-presence-enable`），它不是锁。用同步服务（Dropbox/iCloud）转发
   数据库文件同样是“整文件、后写者赢”，别在两台机器同时开着改。

@@ -1932,7 +1932,7 @@ doctor-driven recovery, and everything else is a vault switch problem."
            (:missing-with-backups
             "Your database file is missing but backup snapshots survive. Your notes are safe on disk. Evaluate (supertag-restore) to recover a snapshot, or (supertag-accept-fresh-store) to intentionally start over empty.")
            (:failed
-            "The database file exists but could not be read; it has NOT been modified. Evaluate (supertag-doctor) for details, then (supertag-restore) to recover from a snapshot.")
+            "The database file exists but could not be read; it has NOT been modified. Run M-x supertag-doctor for details, then (supertag-restore) to recover from a snapshot.")
            (_
             "Proper flow: use M-x supertag-vault-activate to switch vaults and reload state/store before saving."))))
     (user-error "Supertag refused to save: %s. %s"
@@ -2610,7 +2610,7 @@ revision zero), rebuilds indexes, and keeps presence advisory."
                :backup-snapshots (length snapshots)))
         (cond
          (failures
-          (message "Supertag: FAILED to load the database -- %d candidate(s) existed but could not be parsed (%s). Initialized an EMPTY in-memory store as a placeholder; saving is BLOCKED (see M-: (supertag-doctor) / M-x supertag-git-setup) until this is resolved and the store is reloaded -- your on-disk data has NOT been modified. candidates=%S"
+          (message "Supertag: FAILED to load the database -- %d candidate(s) existed but could not be parsed (%s). Initialized an EMPTY in-memory store as a placeholder; saving is BLOCKED (see M-x supertag-doctor / M-x supertag-git-setup) until this is resolved and the store is reloaded -- your on-disk data has NOT been modified. candidates=%S"
                    (length failures)
                    (mapconcat (lambda (f) (format "%s: %s" (abbreviate-file-name (car f)) (cdr f)))
                               failures "; ")

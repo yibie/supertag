@@ -358,7 +358,7 @@ own / foreign-active / foreign-stale / unavailable."
   "Report nodes whose parent is still their file, though they sit deeper.
 A node's `:parent-id' is the heading it sits under.  A vault synced by an
 older version has the file node there instead, and `under' in a query reads
-the field, so `M-x supertag-reindex-org' is what rebuilds it."
+the field, so `M-x supertag-sync-full-rescan' is what rebuilds it."
   (supertag-doctor--insert-header "8. Outline")
   (if (not (fboundp 'supertag-store-get-collection))
       (insert (format "Nodes with an outdated parent: %s\n" (supertag-doctor--na)))
@@ -382,7 +382,7 @@ the field, so `M-x supertag-reindex-org' is what rebuilds it."
          nodes)
         (insert (format "Nodes with an outdated parent: %d of %d\n" stale total))
         (when (> stale 0)
-          (insert (concat "Run M-x supertag-reindex-org to rebuild the"
+          (insert (concat "Run M-x supertag-sync-full-rescan to rebuild the"
                           " outline parents.\n")))))))
 
 (defun supertag-doctor--section-git-sync ()

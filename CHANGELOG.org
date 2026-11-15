@@ -11,7 +11,7 @@
   =(siblings NODE)= what shares its parent.  =NODE= is an ID or a title
   exactly one node carries.  They compose with the other conditions, e.g.
   =(and (under "Book A") (todo "TODO"))=.
-- Existing vaults need one full rescan, =M-x supertag-reindex-org=: an
+- Existing vaults need one full rescan, =M-x supertag-sync-full-rescan=: an
   ordinary sync leaves a file whose text did not change unparsed, so the
   old =:parent-id= would stay there and =(under ...)= would be wrong for
   every untouched file.  There is no schema change and nothing to migrate.
@@ -161,7 +161,7 @@
   without a time of day counts as midnight.
 - A heading without the property keeps the time it was first scanned.
 - Notes scanned before this change take their date when their file is next
-  saved; =M-x supertag-reindex-org= applies it to every file at once.
+  saved; =M-x supertag-sync-full-rescan= applies it to every file at once.
 ** Streams of any query, and substreams
 - =M-x supertag-view-stream-all= opens the stream of every node, and
   =M-x supertag-view-stream-find= the stream of any query condition.
@@ -214,7 +214,7 @@
 - The new query condition =(links-to "TYPE:PATH")= and the function
   =supertag-property-links-to= find the nodes that link to a target.
 - Existing notes are read again when next saved; run
-  =supertag-reindex-org= after changing the option.
+  =M-x supertag-sync-full-rescan= after changing the option.
 
 ** Property hints and completion in drawers
 - With point on a property line, the echo area now names the key's type

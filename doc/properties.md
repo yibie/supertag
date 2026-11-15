@@ -120,7 +120,7 @@ query conditions and the cards order nodes by it.
 - Editing the property moves the node; the change is picked up when the file is saved.
 - A heading without the property keeps the time Supertag first scanned it.
 - Notes scanned by an older version take their date the next time their file is saved.
-  `M-x supertag-reindex-org` applies it to every file at once.
+  `M-x supertag-sync-full-rescan` applies it to every file at once.
 
 ## When a key means different things under different tags
 

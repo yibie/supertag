@@ -96,6 +96,23 @@
       (supertag-property-hint-test--at text line
         (should-not (supertag-property-eldoc))))))
 
+(ert-deftest supertag-property-hint-eldoc-explains-a-link-in-a-value ()
+  "A link in a property value is not read, and the hint says so.
+Org's element tree holds no link in a node property, so Supertag reads
+none; the hint names the reason instead of the key's type."
+  (let ((text (concat "* A book #book\n:PROPERTIES:\n:ID: b9\n"
+                      ":SEE: [[id:b2][Another book]]\n:END:\n")))
+    (supertag-property-hint-test--at text 4
+      (should (equal (supertag-property-eldoc)
+                     (concat "SEE · a link in a property value is ignored"
+                             " · Org's element tree has no link there"
+                             " · write the link in the body")))
+      ;; No value completion inside the link either.
+      (should-not (supertag-property-value-completion-at-point)))
+    ;; A value without a link keeps the ordinary hint.
+    (supertag-property-hint-test--at (string-replace "[[id:b2][Another book]]" "Cy" text) 4
+      (should (equal (supertag-property-eldoc) "SEE · open")))))
+
 (ert-deftest supertag-property-hint-value-completion-in-drawer-only ()
   "Values complete at a value position in a drawer, in declared or usage order."
   (let ((text (concat "* A book #book\n:PROPERTIES:\n:STATUS: do\n:AUTHOR: \n"

@@ -216,6 +216,14 @@ title and its Org tags."
                            (org-get-tags nil t))))))
 
 ;;; Hint
+(defun supertag-property--value-holds-link-p (value)
+  "Return non-nil when VALUE holds an Org bracket link.
+Supertag reads no link there: Org keeps a node property's value as plain
+text, so its element tree holds no link in a property value.  `C-c C-o'
+still follows one through `org-open-at-point-global', which is what makes
+the pattern look supported while nothing else sees it."
+  (and (stringp value) (string-match-p org-link-bracket-re value)))
+
 (defun supertag-property--type-label (info)
   "Return the name of the key type in INFO."
   (if (eq (plist-get info :type) 'closed) "closed" "open"))
@@ -227,20 +235,24 @@ property line and for the keys programs maintain."
   (pcase (supertag-property--value-line)
     ((and `(,key ,value . ,_)
           (guard (supertag-property--user-key-p (upcase key))))
-     (let* ((info (supertag-property-key-info key (supertag-property-usage)))
-            (closed (eq (plist-get info :type) 'closed))
-            (options (plist-get info :options)))
-       (concat key " · " (supertag-property--type-label info)
-               (when options
-                 (concat " · "
-                         (if closed
-                             (string-join options " ")
-                           (string-join
-                            (seq-take options supertag-property-hint-max-values)
-                            " | "))))
-               (when (and closed (not (string-empty-p value))
-                          (not (member value options)))
-                 (format " · %s is not an option" value)))))))
+     (if (supertag-property--value-holds-link-p value)
+         (concat key " · a link in a property value is ignored"
+                 " · Org's element tree has no link there"
+                 " · write the link in the body")
+       (let* ((info (supertag-property-key-info key (supertag-property-usage)))
+              (closed (eq (plist-get info :type) 'closed))
+              (options (plist-get info :options)))
+         (concat key " · " (supertag-property--type-label info)
+                 (when options
+                   (concat " · "
+                           (if closed
+                               (string-join options " ")
+                             (string-join
+                              (seq-take options supertag-property-hint-max-values)
+                              " | "))))
+                 (when (and closed (not (string-empty-p value))
+                            (not (member value options)))
+                   (format " · %s is not an option" value))))))))
 
 ;;; Completion
 (defun supertag-property--table (candidates)
@@ -255,8 +267,9 @@ property line and for the keys programs maintain."
   "Complete the value of the property at point.
 A closed key offers its declared options, an open key the values in use."
   (pcase (supertag-property--value-line)
-    ((and `(,key ,_ ,beg ,end)
+    ((and `(,key ,value ,beg ,end)
           (guard (and beg (>= (point) beg)
+                      (not (supertag-property--value-holds-link-p value))
                       (supertag-property--user-key-p (upcase key)))))
      (let* ((info (supertag-property-key-info key (supertag-property-usage)))
             (seen (plist-get info :seen)))

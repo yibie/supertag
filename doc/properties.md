@@ -81,42 +81,33 @@ shows nothing. This applies to closed keys and to open keys with repeated values
 free-text key such as a URL never pops up. If you edit with commands of your own, add them
 to `supertag-property-popup-commands`.
 
-## Links in property values
+## Links do not belong in a property value
 
-Org reads a property value as plain text, so a link written there is not a link to Org.
-Supertag reads it anyway:
+Org keeps a node property's value as plain text, and its element tree holds no link there.
+Supertag reads none. Write the link in the body instead.
 
 ```org
 :PROPERTIES:
-:ID:        a1b2
-:SEE:       [[id:c3d4][Another note]]
-:REFERENCE: [[chai:20261006T164701][A book]] [[chai:20260927T052022][Another book]]
+:ID:   a1b2
+:SEE:  [[id:c3d4][Another note]]   ← ignored
 :END:
+
+See [[id:c3d4][another note]], or [[supports:c3d4][the note it supports]].
 ```
 
-- A link to a node (`id:`, `denote:`) is a reference of the node, the same as one written
-  in the body. It appears in the target's backlinks, with nothing to configure.
-- A link of any other type is recorded when its type is listed in
-  `supertag-property-link-types`:
+Why it is not read, even though `C-c C-o` follows it: `org-open-at-point` falls back to
+`org-open-at-point-global`, which scans the line for something that looks like a link. That
+fallback works on the line you try it on and nowhere else. `org-element-map` does not find
+the link, a property drawer is not exported at all, and every tool that reads Org structure
+(org-ql, org-roam, `org-offer-links-in-entry`) sees only text. A value that holds a link
+says so in the property hint, in the echo area.
 
-  ```elisp
-  (setq supertag-property-link-types '("chai" "https"))
-  ```
+Two body spellings cover what a property value was reaching for:
 
-  One value can hold several links; each is recorded with the key it was written under.
-
-To find the nodes that link to something, use the query condition `links-to`, or
-`supertag-property-links-to` from Lisp:
-
-```elisp
-(links-to "chai:20261006T164701")
-```
-
-A link that goes on to a place inside the same target, such as
-`chai:20261006T164701::42`, is found by the shorter form as well.
-
-Notes already in the vault are read again when they are next saved. After changing
-`supertag-property-link-types`, run `M-x supertag-reindex-org` to pick up the rest.
+- An ordinary `id:` or `denote:` link is a reference: the node appears in the target's
+  backlinks, with nothing to configure.
+- A named link, `[[REL:id][description]]`, records a relation that `(link REL ...)`,
+  `(has-link REL)` and `(reverse-link REL ...)` query; see [query.md](query.md).
 
 ## The creation time
 

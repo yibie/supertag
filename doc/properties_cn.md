@@ -73,39 +73,30 @@ Supertag 运行时，Org 自己的 `C-c C-x p`（`org-set-property`）在每个�
 文本的键不会弹出。如果你用自己的命令编辑，把它们加进
 `supertag-property-popup-commands`。
 
-## 属性值里的链接
+## 属性值里不放链接
 
-Org 把属性值当作纯文本，写在里面的链接对 Org 来说不是链接。Supertag 仍然会读它：
+Org 把属性值当作纯文本，元素树里没有链接。Supertag 也不读。链接写到正文里：
 
 ```org
 :PROPERTIES:
-:ID:        a1b2
-:SEE:       [[id:c3d4][另一条笔记]]
-:REFERENCE: [[chai:20261006T164701][一本书]] [[chai:20260927T052022][另一本书]]
+:ID:   a1b2
+:SEE:  [[id:c3d4][另一条笔记]]   ← 被忽略
 :END:
+
+见 [[id:c3d4][另一条笔记]]，或 [[supports:c3d4][它支持的那条]]。
 ```
 
-- 指向节点的链接（`id:`、`denote:`）是这个节点的一条引用，和写在正文里的一样，会出现在
-  目标的反向链接里，不需要任何配置。
-- 其它类型的链接，只有类型列在 `supertag-property-link-types` 里才会被记录：
+`C-c C-o` 明明能跳，为什么不读：`org-open-at-point` 对属性值会退回到
+`org-open-at-point-global`，拿文本正则扫当前行找“看起来像链接”的东西。那条退路只在
+你试的那一行有效，别处全都看不到：`org-element-map` 找不到它，属性抽屉本身根本不导出，
+所有读 Org 结构的工具（org-ql、org-roam、`org-offer-links-in-entry`）只看得到字符串。
+属性值里出现链接时，回声区的提示会直接说明原因。
 
-  ```elisp
-  (setq supertag-property-link-types '("chai" "https"))
-  ```
+原来想用属性值做的事，正文里有两种写法：
 
-  一个值里可以有多个链接，每个都连同它所在的键一起记录。
-
-要找出哪些节点链接到某个目标，用查询条件 `links-to`，或在 Lisp 里调
-`supertag-property-links-to`：
-
-```elisp
-(links-to "chai:20261006T164701")
-```
-
-链接如果还指向目标内部的某个位置，如 `chai:20261006T164701::42`，用较短的写法也能查到。
-
-库里已有的笔记在下次保存时会重新读取。改了 `supertag-property-link-types` 之后，运行
-`M-x supertag-reindex-org` 让其余笔记生效。
+- 普通 `id:` / `denote:` 链接就是引用：目标的反向链接里会出现这个节点，不需要配置。
+- 具名链接 `[[REL:id][描述]]` 记录一条关系，可用 `(link REL ...)`、`(has-link REL)`、
+  `(reverse-link REL ...)` 查询；见 [query_cn.md](query_cn.md)。
 
 ## 创建时间
 

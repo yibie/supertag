@@ -579,7 +579,7 @@ Slot order deliberately differs from chai-book; production reads named slots."
                      supertag-enrich-test--passages)))
           (with-temp-buffer
             (org-mode)
-            (insert (format "* [KEY] Raft elects one leader\n:PROPERTIES:\n:SOURCE: [[file:%s::4][L4]]\n:END:\nMy comment\n" book))
+            (insert (format "* [KEY] Raft elects one leader\n[[file:%s::4][L4]]\nMy comment\n" book))
             (goto-char 1)
             (supertag-enrich-at-point)))
         (should (equal calls `(("My comment" (:file ,book)))))
@@ -661,12 +661,12 @@ Line 1 of the reply expands the first unit from the first test passage."
     (let ((asked 0))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (cl-incf asked) t)))
         (supertag-enrich-test-with-review
-            (format "* Raft elects\n:PROPERTIES:\n:SOURCE: [[file:%s::4][L4]]\n:END:\n- third [[file:%s::7][L7]]\n\n** Child\n" book book)
+            (format "* Raft elects\n[[file:%s::4][L4]]\n- third [[file:%s::7][L7]]\n\n** Child\n" book book)
           (search-backward "[ INSERT ALL ]")
           (push-button (point))
           (should (= 1 asked))
           (should (equal (with-current-buffer notes (buffer-string))
-                         (format "* Raft elects\n:PROPERTIES:\n:SOURCE: [[file:%s::4][L4]]\n:END:\nBefore it. Raft elects one leader per term. After it. [[file:%s::4][L4]]\n- third [[file:%s::7][L7]]\n  Third. [[file:%s::7][L7]]\n\n** Child\n"
+                         (format "* Raft elects\n[[file:%s::4][L4]]\nBefore it. Raft elects one leader per term. After it. [[file:%s::4][L4]]\n- third [[file:%s::7][L7]]\n  Third. [[file:%s::7][L7]]\n\n** Child\n"
                                  book book book book)))
           (should-not (string-match-p "INSERT ALL" (buffer-string)))
           (should-error (supertag-enrich-insert-all) :type 'user-error))))))

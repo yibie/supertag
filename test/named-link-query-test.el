@@ -82,8 +82,16 @@
   (should-not (featurep 'supertag-ops-link-definition))
   (should-not (cl-find "link" (supertag-api-catalog) :test #'equal :key (lambda (entry) (plist-get entry :name))))
   (dolist (symbol '(supertag-api-link supertag-link-create supertag-link-find
-                    supertag-relation-create-notion-style supertag-link-definition-get))
-    (should-not (fboundp symbol))))
+                    supertag-relation-create-notion-style supertag-link-definition-get
+                    supertag-property-links-to))
+    (should-not (fboundp symbol)))
+  (should-not (boundp 'supertag-property-link-types)))
+
+(ert-deftest supertag-named-link-query-retired-links-to-operator-errors ()
+  "`links-to' is gone and says so instead of answering an empty list."
+  (dolist (query '((links-to "id:target") (and (tag "x") (links-to "chai:B"))))
+    (should-error (supertag-query--parse-sexp query)))
+  (should-not (supertag-query-node-ids '(property "links-to" "id:target"))))
 
 (ert-deftest supertag-named-link-query-library-reads-relation-names ()
   (supertag-named-link-test--vault

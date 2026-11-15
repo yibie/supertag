@@ -8,9 +8,11 @@
 ;; Superchat Runtime/Sink are optional, loaded by the user.
 
 ;;; Commentary:
-;; An experiment.  A line (or the heading, through its SOURCE property) that
-;; carries a `chai:ID::LINE' or `file:PATH::LINE' link is answered by the
-;; paragraph that link points at: no retrieval, no model.  Every other line
+;; An experiment.  A line (or the heading, through a source link on its
+;; first body line) that carries a `chai:ID::LINE' or `file:PATH::LINE'
+;; link is answered by the paragraph that link points at: no retrieval, no
+;; model.  A link in a property value is not read: Org's element tree holds
+;; no link there, and Supertag reads none (see `decisions.md').  Every other line
 ;; is retrieved from Chai, expanded in one request, and kept only with a
 ;; literal supporting quote; that establishes provenance, not entailment.
 ;; Nothing reaches Org until the user inserts or replaces from the review
@@ -182,11 +184,66 @@ A Chai managed name, ID__Author__Title, shows as its title."
           (format "[[chai:%s::%d][L%d]]" (match-string 1 name) line line)
         (format "[[file:%s::%d][L%d]]" (expand-file-name file) line line)))))
 
+(defun supertag-enrich--source-line-p (link)
+  "Return non-nil when LINK is alone on its line."
+  (let ((beg (org-element-property :begin link))
+        (end (org-element-property :end link)))
+    (string-empty-p
+     (string-trim
+      (concat (buffer-substring-no-properties
+               (save-excursion (goto-char beg) (line-beginning-position)) beg)
+              (buffer-substring-no-properties
+               end (save-excursion (goto-char end) (line-end-position))))))))
+
+(defun supertag-enrich--first-body-line-p (begin link)
+  "Return non-nil when LINK is on BEGIN's first non-empty line."
+  (= (save-excursion
+       (goto-char begin)
+       (skip-chars-forward " \t\n")
+       (point))
+     (save-excursion (goto-char (org-element-property :begin link))
+                     (line-beginning-position))))
+
+(defun supertag-enrich--body-source-link ()
+  "Return the source link the heading names on its own first body line.
+The heading names its source the same way any line does: a Chai or file
+line link written in the body, alone on the first line of the heading's
+section.  A link in a property value is not read, because Org's element
+tree holds no link there and Supertag reads none.  A link that shares its
+line with other text is that line's own source, not the heading's."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((begin (save-excursion (org-end-of-meta-data t) (point)))
+          (end (save-excursion (or (and (outline-next-heading) (point))
+                                   (point-max)))))
+      (when (< begin end)
+        (save-restriction
+          (narrow-to-region begin end)
+          (org-element-map
+              (org-element-parse-buffer) 'link
+            (lambda (link)
+              (and (member (org-element-property :type link) '("chai" "file"))
+                   (let ((option (org-element-property :search-option link)))
+                     (and (stringp option)
+                          (string-match-p "\\`[1-9][0-9]*\\'" option)))
+                   (supertag-enrich--source-line-p link)
+                   (supertag-enrich--first-body-line-p begin link)
+                   link))
+            nil t))))))
+
+(defun supertag-enrich--body-source (link)
+  "Return the source plist of LINK, an Org link element, or nil."
+  (when link
+    (supertag-enrich--source
+     (buffer-substring-no-properties (org-element-property :begin link)
+                                     (org-element-property :end link)))))
+
 (defun supertag-enrich--collect ()
   "Return the units of the Org heading at point.
-A heading with a SOURCE link is itself the first unit.  Body lines follow;
-a heading with neither is its own only unit.  Each unit is a plist with
-every key present, so later `plist-put' calls mutate it in place."
+A heading whose body opens with a source link is itself the first unit.
+Body lines follow; a heading with neither is its own only unit.  Each unit
+is a plist with every key present, so later `plist-put' calls mutate it in
+place."
   (save-excursion
     (org-back-to-heading t)
     (let* ((heading (point))
@@ -194,9 +251,18 @@ every key present, so later `plist-put' calls mutate it in place."
            (title (plist-get context :title))
            (begin (min (save-excursion (org-end-of-meta-data t) (point))
                        (save-excursion (outline-next-heading) (point))))
-           (own (supertag-enrich--source (org-entry-get nil "SOURCE")))
-           (body (supertag-enrich--body-lines (plist-get context :body)))
+           (own (supertag-enrich--body-source (supertag-enrich--body-source-link)))
+           (body (cl-remove-if
+                  (lambda (line)
+                    (and own (string-match-p (regexp-quote (plist-get own :link))
+                                             (plist-get line :raw))))
+                  (supertag-enrich--body-lines (plist-get context :body))))
            (id 0) units)
+      (when-let* ((legacy (org-entry-get nil "SOURCE")))
+        (when (and (not own)
+                   (string-match-p supertag-enrich--source-link-re legacy))
+          (message (concat "Supertag reads no link in a property value:"
+                           " move the SOURCE link into the body of this heading"))))
       (cl-flet ((unit (kind original raw position source)
                   (push (list :id (cl-incf id) :kind kind :original original :raw raw
                               :marker (copy-marker position t) :source source
@@ -585,6 +651,12 @@ when the line no longer reads as it did.  The Org buffer is not saved."
          'stale)
         ((eq (plist-get unit :kind) 'title)
          (org-end-of-meta-data t)
+         ;; A source link the heading names on its own first line says where
+         ;; the heading comes from; keep it next to the heading and write
+         ;; below it.
+         (when-let* ((own (plist-get (plist-get unit :source) :link)))
+           (when (looking-at-p (concat "[ \t]*" (regexp-quote own)))
+             (forward-line 1)))
          (unless (bolp) (insert "\n"))
          (insert text "\n")
          'inserted)

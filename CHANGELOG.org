@@ -1,5 +1,23 @@
 * Changelog
 * [Unreleased]
+** Links in property values are no longer read
+- A link written in a property value is ignored.  Org keeps a node
+  property's value as plain text, so its element tree holds no link there:
+  =org-element-map= does not find it, a property drawer is not exported,
+  and every tool that reads Org structure sees only text.  =C-c C-o= still
+  follows one, through =org-open-at-point-global=, which is what made the
+  pattern look supported.  Removed with it: =(links-to ...)=,
+  =supertag-property-links-to=, =:property-links=,
+  =supertag-property-link-types=, and the property-value half of
+  =:ref-to= and =:named-links=.  Write the link in the body: an ordinary
+  =id:= link is a reference, a named link =[[REL:id][desc]]= a relation.
+  A value that holds a link now says so in the property hint.
+- Nodes whose files carry such links lose those references on the next
+  sync, and the node hash no longer covers the field, so the first sync
+  after upgrading rewrites every node once.
+- =supertag-enrich-at-point= takes a heading's source from a Chai or file
+  line link alone on the heading's first body line; a =SOURCE= property
+  link is no longer read, and says so when one is found.
 ** A Stream redraws once after a save
 - Saving a large Org file no longer holds Emacs while a Stream is open.  A
   sync writes every node the edit moved, and the Stream redrew for each of

@@ -152,7 +152,7 @@ Files without the selected persistent identity remain ordinary Org files."
 
 ;; --- Diagnostics (optional) ---
 (autoload 'supertag-doctor "supertag-doctor"
-  "Run Supertag health checks and guided repairs." nil)
+  "Run Supertag health checks and guided repairs." t)
 
 ;; --- Git sync (optional) ---
 ;; Keep the documented M-x commands discoverable even when Supertag is

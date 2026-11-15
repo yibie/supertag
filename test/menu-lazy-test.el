@@ -169,3 +169,25 @@
 
 (provide 'menu-lazy-test)
 ;;; menu-lazy-test.el ends here
+
+(ert-deftest supertag-menu-autoloads-mark-user-commands-interactive ()
+  "Every autoloaded entrypoint that is a command says so.
+`autoload' takes its INTERACTIVE flag as the fourth argument.  Left out, the
+symbol is not a command, so `M-x' answers \"no match\" until the file happens
+to be loaded: `supertag-doctor' was reachable only after some optional file
+loaded it.  A helper called from Lisp, never typed, may leave the flag out."
+  (let ((helpers '(supertag-summary-rekey-tag        ; added to a hook
+                   supertag-stream-agent-arrange))   ; called to draw a Stream
+        (file (expand-file-name "supertag.el" supertag-menu-test--root))
+        missing)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (goto-char (point-min))
+      (let (form)
+        (while (setq form (ignore-errors (read (current-buffer))))
+          (when (and (eq (car-safe form) 'autoload)
+                     (symbolp (cadr form))
+                     (not (nth 4 form))
+                     (not (memq (cadr form) helpers)))
+            (push (cadr form) missing)))))
+    (should-not missing)))

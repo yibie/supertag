@@ -72,6 +72,13 @@ part of each note's content hash, so changing this re-embeds every note."
 (defcustom supertag-semantic-max-chars 1500
   "Maximum own-body characters embedded after the title and outline path."
   :type 'natnum :group 'supertag-semantic)
+(defcustom supertag-semantic-tail-chars 500
+  "Characters from the end of a long body that are embedded as well.
+A body that fits in `supertag-semantic-max-chars' plus this many characters
+is embedded whole.  A longer one keeps its opening characters and its
+ending, because a long note usually states its conclusion at the end, and
+an opening-only vector never sees it."
+  :type 'natnum :group 'supertag-semantic)
 (defcustom supertag-semantic-request-chars 6000
   "Approximate text-character budget per request; one longer node may exceed it."
   :type 'natnum :group 'supertag-semantic)
@@ -121,15 +128,31 @@ Nil preserves pending reconciliation across disabled or paused observations.")
   "Read ID's projection without initializing or writing Store."
   (gethash id (supertag-store-get-collection :nodes)))
 
+(defun supertag-semantic--bounded-body (body)
+  "Return BODY's opening, with its ending when BODY does not fit.
+The opening keeps `supertag-semantic-max-chars'; the ending adds
+`supertag-semantic-tail-chars' after an ellipsis.  A body that fits in both
+is returned whole, so a short note is never cut."
+  (let ((head supertag-semantic-max-chars)
+        (tail supertag-semantic-tail-chars)
+        (gap " … "))
+    (cond
+     ((<= (length body) head) body)
+     ((or (not (natnump tail)) (<= tail 0)) (substring body 0 head))
+     ((<= (length body) (+ head tail (length gap))) body)
+     (t (concat (substring body 0 head) gap
+                (substring body (- (length body) tail)))))))
+
 (defun supertag-semantic--text (node)
   "Return NODE's title, outline path and bounded own-body input.
-The text is wrapped in `supertag-semantic-input-format'."
+The title and the outline path come first, then the body's opening and,
+for a long body, its ending; see `supertag-semantic--bounded-body'."
   (let ((body (or (plist-get node :content) ""))
         (path (plist-get node :olp)))
     (format supertag-semantic-input-format
             (concat (or (plist-get node :title) "") "\n"
                     (if (listp path) (mapconcat #'identity path " / ") (or path "")) "\n"
-                    (substring body 0 (min (length body) supertag-semantic-max-chars))))))
+                    (supertag-semantic--bounded-body body)))))
 
 (defun supertag-semantic--hash (node)
   (secure-hash 'sha256 (supertag-semantic--text node)))

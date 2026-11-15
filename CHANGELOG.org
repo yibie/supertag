@@ -1,5 +1,18 @@
 * Changelog
 * [Unreleased]
+** A long node's ending reaches the semantic index
+- The text embedded for a node is its title, its outline path, then its own
+  body: the opening =supertag-semantic-max-chars= characters and, past
+  that, the last =supertag-semantic-tail-chars= of it, separated by an
+  ellipsis.  A body that fits in both is embedded whole.  A store can be
+  small in nodes and large in text: a few long notes under one heading held
+  most of one vault, and an opening-only vector never saw them.
+- Stored vectors re-embed as each node's text changes, since the recorded
+  hash no longer matches.
+- =supertag-doctor= counts nodes past the embed limit ("9. Long Nodes") and
+  shows the longest one.  A node that size is a document filed under one
+  heading: splitting it into subheadings is the fix, not a bigger vector,
+  because a heading is visible, linkable and queryable and a chunk is not.
 ** The outline is queryable
 - A node's =:parent-id= is now the heading it sits under, not always the
   file node.  A top-level heading still belongs to its file, and a heading

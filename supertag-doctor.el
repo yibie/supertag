@@ -387,9 +387,47 @@ rebuilds it."
           (insert (concat "Run M-x supertag-migrate-run to rebuild the"
                           " outline parents.\n")))))))
 
+(defun supertag-doctor--long-node-chars ()
+  "Return the body length past which the semantic index stops seeing text."
+  (if (boundp 'supertag-semantic-max-chars) supertag-semantic-max-chars 1500))
+
+(defun supertag-doctor--section-long-nodes ()
+  "Report nodes long enough to read as a document rather than a note.
+A node keeps one heading's own text, and the semantic index embeds its
+opening and, past `supertag-semantic-max-chars', its ending.  Past a few
+thousand characters the useful answer is not a bigger vector but a split:
+subheadings are visible, linkable and queryable, and an index can see them
+whole."
+  (supertag-doctor--insert-header "9. Long Nodes")
+  (if (not (fboundp 'supertag-store-get-collection))
+      (insert (format "Nodes over the embed limit: %s\n" (supertag-doctor--na)))
+    (let ((nodes (supertag-store-get-collection :nodes))
+          (limit (supertag-doctor--long-node-chars))
+          (count 0)
+          (total 0)
+          (longest 0))
+      (if (not (hash-table-p nodes))
+          (insert "Nodes over the embed limit: n/a (nodes collection unavailable)\n")
+        (maphash
+         (lambda (_id node)
+           (let ((content (plist-get node :content)))
+             (cl-incf total)
+             (when (and (stringp content) (> (length content) limit))
+               (cl-incf count)
+               (when (> (length content) longest)
+                 (setq longest (length content))))))
+         nodes)
+        (insert (format "Nodes over %d characters: %d of %d\n" limit count total))
+        (when (> count 0)
+          (insert (format "Longest node: %d characters\n" longest))
+          (insert (concat "A node this long is a document filed under one heading."
+                          " Split it into subheadings:\n"
+                          "they are visible, linkable and queryable, and the index"
+                          " sees each whole.\n")))))))
+
 (defun supertag-doctor--section-git-sync ()
   "Report the Org Git root, tracked local caches, and unresolved text conflicts."
-  (supertag-doctor--insert-header "9. Git Sync")
+  (supertag-doctor--insert-header "10. Git Sync")
   (let* ((status (supertag-git-check))
          (root (plist-get status :repo-root))
          (conflicts (and root (supertag-git-sync--live-conflicted-org-files root))))
@@ -421,6 +459,7 @@ rebuilds it."
   (supertag-doctor--section-backups)
   (supertag-doctor--section-presence)
   (supertag-doctor--section-outline)
+  (supertag-doctor--section-long-nodes)
   (supertag-doctor--section-git-sync)
   (insert "\n"))
 

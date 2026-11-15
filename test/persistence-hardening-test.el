@@ -808,7 +808,22 @@ after the real write and before verification reads it back."
       (should (string-match-p "6\\. Backups" text))
       (should (string-match-p "7\\. Presence" text))
       (should (string-match-p "8\\. Outline" text))
-      (should (string-match-p "9\\. Git Sync" text)))))
+      (should (string-match-p "9\\. Long Nodes" text))
+      (should (string-match-p "10\\. Git Sync" text)))))
+
+(ert-deftest supertag-hardening-test-doctor-reports-long-nodes ()
+  "A node past the embed limit is counted, so the split it needs is visible."
+  (supertag-hardening-test--with-temp-env
+    (setq supertag--store (supertag-hardening-test--make-store '("short" "long")))
+    (let ((nodes (gethash :nodes supertag--store)))
+      (puthash "short" (plist-put (gethash "short" nodes) :content "brief") nodes)
+      (puthash "long" (plist-put (gethash "long" nodes)
+                                 :content (make-string 4000 ?x))
+               nodes))
+    (let ((text (with-current-buffer (supertag-doctor t) (buffer-string))))
+      (should (string-match-p "Nodes over [0-9]+ characters: 1 of" text))
+      (should (string-match-p "Longest node: 4000 characters" text))
+      (should (string-match-p "Split it into subheadings" text)))))
 
 (ert-deftest supertag-hardening-test-doctor-is-a-command ()
   "`M-x supertag-doctor' exists, and its Lisp contract is unchanged.

@@ -443,9 +443,23 @@
 
 (ert-deftest supertag-semantic-input-bounds-and-disabled-subscription ()
   (supertag-semantic-test-with-index
-   (let ((supertag-semantic-max-chars 4))
-     (should (equal "标题\n父 / 子\n正文前四"
-                    (supertag-semantic--text '(:title "标题" :olp ("父" "子") :content "正文前四后面不发")))))
+   (let ((supertag-semantic-max-chars 4)
+         (supertag-semantic-tail-chars 2))
+     ;; Fits in both bounds: whole.
+     (should (equal "标题\n父 / 子\n正文前四后面不发"
+                    (supertag-semantic--text
+                     '(:title "标题" :olp ("父" "子") :content "正文前四后面不发"))))
+     ;; Too long for both: the opening keeps the ending as well.
+     (should (equal "标题\n父 / 子\n前四中间 … 尾两"
+                    (supertag-semantic--text
+                     '(:title "标题" :olp ("父" "子")
+                       :content "前四中间很长很长很长很长很长很长尾两"))))
+     ;; No tail asked for: the opening alone, as before.
+     (let ((supertag-semantic-tail-chars 0))
+       (should (equal "标题\n父 / 子\n前四中间"
+                      (supertag-semantic--text
+                       '(:title "标题" :olp ("父" "子")
+                         :content "前四中间很长很长很长很长很长很长尾两"))))))
    (supertag-semantic--ensure)
    (clrhash supertag-semantic--dirty)
    (supertag-semantic--changed '(:tags "tag") nil '(:name "Tag"))

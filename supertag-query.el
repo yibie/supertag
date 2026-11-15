@@ -528,6 +528,14 @@ This function is compatible with the old query syntax."
       `(:type property
               :key ,(supertag-query-normalize-property-key (car args))
               :value ,(cadr args)))
+     ;; Org's outline is containment: every heading already sits under
+     ;; another, so these conditions need nothing written into the text.
+     ((memq op '(under children siblings))
+      (unless (and (= (length args) 1) (stringp (car args))
+                   (not (string-empty-p (car args))))
+        (error "'%s' operator expects one node reference, but got %S"
+               op args))
+      `(:type ,op :reference ,(car args)))
      ((eq op 'after)
       (unless (= (length args) 1)
         (error "'after' operator expects one date string argument, but got %S" args))
@@ -614,6 +622,38 @@ This function is compatible with the old query syntax."
      (t
       (error "Invalid query operator: %S" op)))))
 
+;;; Outline containment
+(defun supertag-query--resolve-node-reference (reference)
+  "Return the ID of the node REFERENCE names, or signal a user error.
+REFERENCE is a node ID, or a title that exactly one node carries.  An
+outline condition needs one node to stand on; a title that two nodes
+share is refused rather than guessed."
+  (let ((nodes (supertag-query-nodes (lambda (_id data) data))))
+    (if (assoc reference nodes)
+        reference
+      (let ((matches (cl-remove-if-not
+                      (lambda (pair)
+                        (equal reference (plist-get (cdr pair) :title)))
+                      nodes)))
+        (pcase (length matches)
+          (0 (user-error "No node named %s" reference))
+          (1 (caar matches))
+          (_ (user-error "%s names %d nodes; use its ID" reference
+                         (length matches))))))))
+
+(defun supertag-query--ancestor-ids (node-id)
+  "Return the IDs above NODE-ID, nearest first.
+The file node is the root, so its own parent ends the chain."
+  (let ((parent (plist-get (supertag-store-get-entity :nodes node-id) :parent-id))
+        (seen (make-hash-table :test 'equal))
+        ids)
+    (while (and (stringp parent) (not (string-empty-p parent))
+                (not (gethash parent seen)))
+      (puthash parent t seen)
+      (push parent ids)
+      (setq parent (plist-get (supertag-store-get-entity :nodes parent) :parent-id)))
+    (nreverse ids)))
+
 (defun supertag-query--execute-ast (ast)
   "Execute a query AST and return a list of matching node IDs.
 This uses indexes for O(1) lookups instead of O(n) table scans."
@@ -687,6 +727,39 @@ This uses indexes for O(1) lookups instead of O(n) table scans."
             (when (and (listp properties)
                        (plist-member properties key)
                        (equal (plist-get properties key) value))
+              (push (car pair) matches))))
+        (nreverse matches)))
+
+     ;; Containment, read from the outline: the parent is the heading a
+     ;; node sits under, and the file node is the root.  Nothing about it
+     ;; has to be written into the text.
+     ((eq ast-type 'under)
+      (let ((target (supertag-query--resolve-node-reference
+                     (plist-get ast :reference)))
+            matches)
+        (dolist (pair (supertag-query-nodes (lambda (_id data) data)))
+          (when (member target (supertag-query--ancestor-ids (car pair)))
+            (push (car pair) matches)))
+        (nreverse matches)))
+
+     ((eq ast-type 'children)
+      (let ((target (supertag-query--resolve-node-reference
+                     (plist-get ast :reference)))
+            matches)
+        (dolist (pair (supertag-query-nodes (lambda (_id data) data)))
+          (when (equal target (plist-get (cdr pair) :parent-id))
+            (push (car pair) matches)))
+        (nreverse matches)))
+
+     ((eq ast-type 'siblings)
+      (let* ((target (supertag-query--resolve-node-reference
+                      (plist-get ast :reference)))
+             (parent (plist-get (supertag-store-get-entity :nodes target) :parent-id))
+             matches)
+        (when (stringp parent)
+          (dolist (pair (supertag-query-nodes (lambda (_id data) data)))
+            (when (and (not (equal (car pair) target))
+                       (equal parent (plist-get (cdr pair) :parent-id)))
               (push (car pair) matches))))
         (nreverse matches)))
 
@@ -1742,6 +1815,9 @@ reimplement parsing or execution."
 (defconst supertag-query-block--operators
   '(("tag"     . "(tag NAME) -- nodes carrying tag NAME or a tag that extends it")
     ("property" . "(property KEY VALUE) -- nodes whose property KEY equals VALUE")
+    ("under" . "(under NODE) -- nodes anywhere below NODE in the outline")
+    ("children" . "(children NODE) -- nodes directly under NODE")
+    ("siblings" . "(siblings NODE) -- nodes that share NODE's parent")
     ("term"    . "(term WORD) -- full-text search over title/content")
     ("after"   . "(after DATE) -- nodes dated after DATE")
     ("before"  . "(before DATE) -- nodes dated before DATE")
@@ -1844,6 +1920,9 @@ COMBINATOR is \"and\"/\"or\" (a string) or the symbol `and'/`or'."
       ("property" (let ((key (supertag-query-block--read-property-name)))
                     (supertag-query-block--make-condition
                      op key (read-string (format "Value for property `%s': " key)))))
+      ((or "under" "children" "siblings")
+       (supertag-query-block--make-condition
+        op (read-string "Node ID or title: ")))
       ("term" (supertag-query-block--make-condition op (read-string "Search term: ")))
       ("after" (supertag-query-block--make-condition
                 op (supertag-query-block--read-date "After date")))
@@ -1922,6 +2001,9 @@ Leaf conditions
   (tag NAME)             nodes carrying tag NAME or a tag that extends it
   (PROPERTY VALUE)       custom Org property equals VALUE, e.g. (status \"doing\")
   (property KEY VALUE)   explicit property lookup, including reserved names
+  (under NODE)           nodes anywhere below NODE in the outline
+  (children NODE)        nodes directly under NODE
+  (siblings NODE)        nodes that share NODE's parent
   (todo STATE...)        Org TODO state; multiple states match any (case-sensitive)
   (priority VALUE...)    Org priority, e.g. (priority \"A\")
   (term WORD)            substring search over node title/content

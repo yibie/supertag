@@ -91,9 +91,21 @@ are not projected yet and cannot be found.
 |---|---|
 | `(tag NAME)` | nodes carrying a tag |
 | `(property KEY VALUE)` | Org property; keys are case-insensitive, values match exactly. `field` is an older input alias; new queries should use `property` |
+| `(under NODE)` | nodes anywhere below `NODE` in the outline, the node itself excluded |
+| `(children NODE)` | nodes directly under `NODE` |
+| `(siblings NODE)` | nodes that share `NODE`'s parent, `NODE` excluded |
 | `(term WORD)` | case-insensitive substring match in title and body |
 | `(todo STATE...)` | the heading's Org TODO keyword; case-sensitive, several states match any. `task` is an older spelling and still works |
 | `(priority PRIORITY...)` | the heading's priority; several values match any |
+
+`NODE` is a node ID, or a title that exactly one node carries. A title two nodes share
+is an error, not a guess.
+
+The three outline conditions read containment, which Org already records: a heading
+sits under another heading, and a top-level heading sits under its file. Nothing has to
+be linked by hand for them, and they cost nothing to keep true. A heading whose ancestors
+carry no ID is a node only if it has one itself; its `:parent-id` skips over the
+unidentified ones to the nearest heading that has an ID, or to the file node.
 
 `todo` reads the heading state, not a custom property; likewise `tag` is never treated as a
 same-named property. To query drawer properties named `todo` or `tag`, write

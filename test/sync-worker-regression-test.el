@@ -585,7 +585,9 @@ the old mtime until destructive cleanup is allowed."
                          (supertag-test-read-legacy-value
                           "child" "semantic-note")))
           (should (equal '("Parent" "Child") (plist-get point-node :olp)))
-          (should (equal "file-id" (plist-get point-node :parent-id))))
+          ;; The outline, not the file, is the containment tree: the
+          ;; parent of a nested heading is the heading above it.
+          (should (equal "parent" (plist-get point-node :parent-id))))
       (when (buffer-live-p source-buffer)
         (kill-buffer source-buffer))
       (ignore-errors (delete-directory tmp t)))))

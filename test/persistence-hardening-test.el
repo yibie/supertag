@@ -806,7 +806,9 @@ after the real write and before verification reads it back."
       (should (string-match-p "4\\. Version" text))
       (should (string-match-p "5\\. Integrity" text))
       (should (string-match-p "6\\. Backups" text))
-      (should (string-match-p "7\\. Presence" text)))))
+      (should (string-match-p "7\\. Presence" text))
+      (should (string-match-p "8\\. Outline" text))
+      (should (string-match-p "9\\. Git Sync" text)))))
 
 ;;; --- 5. Cross-machine presence (advisory) ---
 

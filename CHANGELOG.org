@@ -1,5 +1,22 @@
 * Changelog
 * [Unreleased]
+** The outline is queryable
+- A node's =:parent-id= is now the heading it sits under, not always the
+  file node.  A top-level heading still belongs to its file, and a heading
+  without an ID is stepped over, so the parent is the nearest ancestor that
+  has one.  Every heading already sits somewhere in the outline; nothing
+  has to be linked by hand.
+- New query conditions read that tree: =(under NODE)= finds everything
+  below a node, =(children NODE)= what sits directly under it, and
+  =(siblings NODE)= what shares its parent.  =NODE= is an ID or a title
+  exactly one node carries.  They compose with the other conditions, e.g.
+  =(and (under "Book A") (todo "TODO"))=.
+- Existing vaults need one full rescan, =M-x supertag-reindex-org=: an
+  ordinary sync leaves a file whose text did not change unparsed, so the
+  old =:parent-id= would stay there and =(under ...)= would be wrong for
+  every untouched file.  There is no schema change and nothing to migrate.
+  =supertag-doctor= now counts those nodes ("8. Outline"), so an outdated
+  vault says so instead of answering the wrong list.
 ** Links in property values are no longer read
 - A link written in a property value is ignored.  Org keeps a node
   property's value as plain text, so its element tree holds no link there:

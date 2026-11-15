@@ -2576,16 +2576,39 @@ always requires an Org-owned persistent ID and skips ID-less headings."
       (supertag-sync--resolve-node-tag-occurrences
        (append (list :id id :file file) extracted)))))
 
-(defun supertag--map-headlines (parsed-ast file &optional migration-mode node-id)
+(defun supertag--element-parent-id (headline file-id)
+  "Return the ID of HEADLINE's nearest ancestor heading, or FILE-ID.
+A heading without an Org ID is not projected as a node, so the parent is
+the nearest ancestor that has one; the file node is the root, and FILE-ID
+is its identity.  Org's outline is this vault's containment tree: a node's
+`:parent-id' says which heading it sits under, and nothing has to be
+written for it."
+  (let ((parent (org-element-property :parent headline))
+        id)
+    (while (and parent (not id))
+      (when (eq (org-element-type parent) 'headline)
+        (let ((candidate (org-element-property :ID parent)))
+          (when (and (stringp candidate) (not (string-empty-p candidate)))
+            (setq id candidate))))
+      (unless id
+        (setq parent (org-element-property :parent parent))))
+    (or id file-id)))
+
+(defun supertag--map-headlines (parsed-ast file &optional migration-mode node-id file-id)
   "Map over headlines in PARSED-AST and parse them into nodes.
 MIGRATION-MODE is retained for caller compatibility; all modes require IDs.
-When NODE-ID is non-nil, run extractors only for that identity."
+When NODE-ID is non-nil, run extractors only for that identity.  FILE-ID,
+when non-nil, is the identity of FILE's file node; it becomes the parent
+of a heading that sits at the top of the file."
   (let (nodes)
     (org-element-map parsed-ast 'headline
       (lambda (headline)
         (when (or (null node-id) (equal node-id (org-element-property :ID headline)))
-          (let ((node (supertag--convert-element-to-node-plist headline file migration-mode)))
-            (when node (push node nodes))))))
+          (when-let* ((node (supertag--convert-element-to-node-plist
+                             headline file migration-mode)))
+            (push (plist-put node :parent-id
+                             (supertag--element-parent-id headline file-id))
+                  nodes)))))
     (nreverse nodes)))
 
 (defun supertag-sync--strip-embed-block-contents (file)
@@ -2682,13 +2705,8 @@ MIGRATION-MODE and NODE-ID are as for
   (let* ((file-id (car (supertag-sync--file-header-identity)))
          (parsed-ast (if node-id
                          (supertag--parse-node-tree node-id)
-                       (org-element-parse-buffer)))
-         (nodes (supertag--map-headlines parsed-ast file migration-mode node-id)))
-    (if (null file-id)
-        nodes
-      (mapcar (lambda (node)
-                (plist-put node :parent-id file-id))
-              nodes))))
+                       (org-element-parse-buffer))))
+    (supertag--map-headlines parsed-ast file migration-mode node-id file-id)))
 
 (defun supertag--parse-org-nodes-from-current-buffer (file &optional migration-mode node-id)
   "Parse org nodes from current buffer content.
@@ -2805,30 +2823,27 @@ ID, so that a file with duplicated IDs still identifies each heading."
 
 (defun supertag-sync--parse-unit (unit file file-id)
   "Return the record of UNIT in FILE, parsed on its own.
-FILE-ID is the identity of FILE's file node, or nil."
+FILE-ID is the identity of FILE's file node, or nil.  The parent of the
+record is the nearest ancestor heading that has an ID, or FILE-ID."
   (let* ((headline (plist-get unit :headline))
-         (id (org-element-property :ID headline))
-         (node
-          (save-restriction
-            ;; The outline path cleans each ancestor's title from the
-            ;; buffer text, which the narrowing below hides.
-            (let ((parent (org-element-property :parent headline)))
-              (while (and parent (eq (org-element-type parent) 'headline))
-                (supertag--strip-inline-tags parent)
-                (setq parent (org-element-property :parent parent))))
-            (narrow-to-region (plist-get unit :begin)
-                              (plist-get unit :extract-end))
-            ;; Deferred properties are left to be resolved when read:
-            ;; resolving them all here makes Org search the whole file for
-            ;; its category once for every heading.
-            (let* ((tree (org-element-parse-buffer nil nil t))
-                   (root (car (org-element-contents tree))))
-              (org-element-put-property
-               root :parent (org-element-property :parent headline))
-              (car (supertag--map-headlines tree file nil id))))))
-    (if (and node file-id)
-        (plist-put node :parent-id file-id)
-      node)))
+         (id (org-element-property :ID headline)))
+    (save-restriction
+      ;; The outline path cleans each ancestor's title from the buffer
+      ;; text, which the narrowing below hides.
+      (let ((parent (org-element-property :parent headline)))
+        (while (and parent (eq (org-element-type parent) 'headline))
+          (supertag--strip-inline-tags parent)
+          (setq parent (org-element-property :parent parent))))
+      (narrow-to-region (plist-get unit :begin)
+                        (plist-get unit :extract-end))
+      ;; Deferred properties are left to be resolved when read: resolving
+      ;; them all here makes Org search the whole file for its category
+      ;; once for every heading.
+      (let* ((tree (org-element-parse-buffer nil nil t))
+             (root (car (org-element-contents tree))))
+        (org-element-put-property
+         root :parent (org-element-property :parent headline))
+        (car (supertag--map-headlines tree file nil id file-id))))))
 
 (defun supertag-sync--parse-nodes (file)
   "Return the node records of FILE from the current buffer.

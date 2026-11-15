@@ -354,9 +354,40 @@ own / foreign-active / foreign-stale / unavailable."
              (t
               (format "foreign, stale (%s, %ds ago)" host age)))))))))))
 
+(defun supertag-doctor--section-outline ()
+  "Report nodes whose parent is still their file, though they sit deeper.
+A node's `:parent-id' is the heading it sits under.  A vault synced by an
+older version has the file node there instead, and `under' in a query reads
+the field, so `M-x supertag-reindex-org' is what rebuilds it."
+  (supertag-doctor--insert-header "8. Outline")
+  (if (not (fboundp 'supertag-store-get-collection))
+      (insert (format "Nodes with an outdated parent: %s\n" (supertag-doctor--na)))
+    (let ((nodes (supertag-store-get-collection :nodes))
+          (stale 0)
+          (total 0))
+      (if (not (hash-table-p nodes))
+          (insert "Nodes with an outdated parent: n/a (nodes collection unavailable)\n")
+        (maphash
+         (lambda (_id data)
+           (let ((parent (plist-get data :parent-id))
+                 (olp (plist-get data :olp)))
+             (cl-incf total)
+             ;; A top-level heading's parent is its file; a deeper heading
+             ;; whose parent is still a file was never rebuilt.
+             (when (and (stringp parent) (listp olp) (> (length olp) 1))
+               (let ((parent-node (gethash parent nodes)))
+                 (when (and parent-node
+                            (eq 0 (plist-get parent-node :level)))
+                   (cl-incf stale))))))
+         nodes)
+        (insert (format "Nodes with an outdated parent: %d of %d\n" stale total))
+        (when (> stale 0)
+          (insert (concat "Run M-x supertag-reindex-org to rebuild the"
+                          " outline parents.\n")))))))
+
 (defun supertag-doctor--section-git-sync ()
   "Report the Org Git root, tracked local caches, and unresolved text conflicts."
-  (supertag-doctor--insert-header "8. Git Sync")
+  (supertag-doctor--insert-header "9. Git Sync")
   (let* ((status (supertag-git-check))
          (root (plist-get status :repo-root))
          (conflicts (and root (supertag-git-sync--live-conflicted-org-files root))))
@@ -387,6 +418,7 @@ own / foreign-active / foreign-stale / unavailable."
   (supertag-doctor--section-integrity)
   (supertag-doctor--section-backups)
   (supertag-doctor--section-presence)
+  (supertag-doctor--section-outline)
   (supertag-doctor--section-git-sync)
   (insert "\n"))
 

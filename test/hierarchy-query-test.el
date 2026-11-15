@@ -136,7 +136,7 @@ vault synced before the outline parents existed keeps the file node there."
         (supertag-node-create (plist-put node :parent-id "file-a")))
       (let ((report (funcall text)))
         (should (string-match-p "Nodes with an outdated parent: 1 of" report))
-        (should (string-match-p "supertag-sync-full-rescan" report))))))
+        (should (string-match-p "supertag-migrate-run" report))))))
 
 (provide 'hierarchy-query-test)
 ;;; hierarchy-query-test.el ends here

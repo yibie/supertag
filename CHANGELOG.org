@@ -1,5 +1,12 @@
 * Changelog
 * [Unreleased]
+** A Stream redraws once after a save
+- Saving a large Org file no longer holds Emacs while a Stream is open.  A
+  sync writes every node the edit moved, and the Stream redrew for each of
+  them, starting a child Emacs each time when an agent draws it: an edit
+  early in a file of 600 nodes took over a minute.  Changes now share one
+  redraw at the next idle moment.
+
 * [0.4.2] - 2026-10-29
 ** Tag completion shows a parent's child Tags
 - Typing a parent Tag's name after =#= now also lists its child Tags, for

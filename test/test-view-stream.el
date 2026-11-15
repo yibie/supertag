@@ -460,6 +460,70 @@ and the selected node's background ranks above the surface."
               (should-not (gethash :store-changed supertag--subscribers)))))
       (supertag-view-stream-test--kill-buffers))))
 
+(defmacro supertag-view-stream-test--with-open-stream (&rest body)
+  "Run BODY in an open diary Stream, `draws' counting how often it is built."
+  (declare (indent 0))
+  `(supertag-view-stream-test--with-store
+     (unwind-protect
+         (progn
+           (supertag-view-stream-test--put-node
+            "node-1" "First" '("diary") "Body" '(0 10 0 0))
+           (cl-letf (((symbol-function 'display-buffer) #'ignore))
+             (let* ((buffer (supertag-view-open 'stream '(:tag "diary")))
+                    (draws 0)
+                    (count-draw (lambda (&rest _) (cl-incf draws))))
+               (ignore buffer draws)
+               (advice-add 'supertag-view-stream--build-state
+                           :before count-draw)
+               (unwind-protect
+                   (with-current-buffer buffer ,@body)
+                 (advice-remove 'supertag-view-stream--build-state
+                                count-draw)))))
+       (supertag-view-stream-test--kill-buffers))))
+
+(defun supertag-view-stream-test--put-many ()
+  "Write nodes in a batch, as syncing a file does."
+  (dotimes (n 20)
+    (let ((id (format "batch-%d" n)))
+      (supertag-store-put-entity
+       :nodes id
+       (list :id id :type :node :title (format "Batch %d" n) :tags '("diary")
+             :content "Body" :created-at '(0 20 0 0) :level 1)
+       t))))
+
+(ert-deftest supertag-view-stream-draws-once-for-a-batch-of-changes ()
+  "Syncing a file writes many nodes; the Stream draws once, when idle.
+A draw can cost a child Emacs, and a large file moves hundreds of nodes."
+  (supertag-view-stream-test--with-open-stream
+    (supertag-view-stream-test--put-many)
+    (should (= draws 0))
+    (should (timerp supertag-view-stream--refresh-timer))
+    (funcall (timer--function supertag-view-stream--refresh-timer))
+    (should (= draws 1))
+    (should-not supertag-view-stream--refresh-timer)
+    (should (string-match-p "Batch 19" (buffer-string)))))
+
+(ert-deftest supertag-view-stream-refresh-replaces-a-pending-draw ()
+  "A draw already done leaves no pending one to do the same work again."
+  (supertag-view-stream-test--with-open-stream
+    (supertag-view-stream-test--put-many)
+    (let ((timer supertag-view-stream--refresh-timer))
+      (should (timerp timer))
+      (supertag-view-refresh buffer)
+      (should (= draws 1))
+      (should-not supertag-view-stream--refresh-timer)
+      (should-not (memq timer timer-idle-list)))))
+
+(ert-deftest supertag-view-stream-killing-the-buffer-drops-a-pending-draw ()
+  "A Stream closed before its draw leaves no timer behind."
+  (supertag-view-stream-test--with-open-stream
+    (supertag-view-stream-test--put-many)
+    (let ((timer supertag-view-stream--refresh-timer))
+      (should (timerp timer))
+      (kill-buffer buffer)
+      (should-not (memq timer timer-idle-list))
+      (should (= draws 0)))))
+
 (ert-deftest supertag-view-stream-shows-tag-names-not-ids ()
   "A row and the header show a Tag's name, never its opaque stable ID."
   (supertag-view-stream-test--with-store

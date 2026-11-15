@@ -141,6 +141,12 @@ the selected node's, which stays visible inside it."
                                      '(:inherit supertag-view-surface
                                        :extend t)))))))))
 
+(defconst supertag-view-stream--refresh-idle-delay 0.1
+  "Idle seconds before a Stream redraws for Store changes.")
+
+(defvar-local supertag-view-stream--refresh-timer nil
+  "Idle timer of this Stream's pending redraw, or nil.")
+
 (defvar-local supertag-view-stream--selection-overlay nil
   "Selection overlay in a Stream buffer.")
 
@@ -471,6 +477,8 @@ See `supertag-view-stream-arrange-function'."
 
 (defun supertag-view-stream--render (state)
   "Render Stream STATE in the current Runtime buffer."
+  ;; STATE already holds every change a pending redraw was waiting to show.
+  (supertag-view-stream--cancel-refresh)
   (when (overlayp supertag-view-stream--selection-overlay)
     (delete-overlay supertag-view-stream--selection-overlay)
     (setq supertag-view-stream--selection-overlay nil))
@@ -592,13 +600,43 @@ See `supertag-view-stream-arrange-function'."
     (when id
       (supertag-view-stream--select-node main id))))
 
+(defun supertag-view-stream--cancel-refresh ()
+  "Drop the current Stream's pending redraw, if it has one."
+  (when (timerp supertag-view-stream--refresh-timer)
+    (cancel-timer supertag-view-stream--refresh-timer))
+  (setq supertag-view-stream--refresh-timer nil))
+
+(defun supertag-view-stream--schedule-refresh (buffer refresh)
+  "Have REFRESH redraw the Stream BUFFER at the next idle moment.
+Changes arriving before then share that one redraw."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (unless supertag-view-stream--refresh-timer
+        (setq supertag-view-stream--refresh-timer
+              (run-with-idle-timer
+               supertag-view-stream--refresh-idle-delay nil
+               (lambda ()
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (setq supertag-view-stream--refresh-timer nil))
+                   (funcall refresh)))))))))
+
 (defun supertag-view-stream--subscribe (_input _state refresh)
-  "Subscribe the Stream to relevant Store changes using REFRESH."
-  (supertag-view-api-subscribe
-   :store-changed
-   (lambda (path _old-value _new-value)
-     (when (and (listp path) (memq (car path) '(:nodes :tags)))
-       (funcall refresh)))))
+  "Subscribe the Stream to relevant Store changes using REFRESH.
+One sync writes every node it moved, each as its own change, and an agent's
+Stream starts a child Emacs to draw: redrawing per change would hold Emacs
+for minutes after a save in a large file."
+  (let ((buffer (current-buffer)))
+    (list
+     (supertag-view-api-subscribe
+      :store-changed
+      (lambda (path _old-value _new-value)
+        (when (and (listp path) (memq (car path) '(:nodes :tags)))
+          (supertag-view-stream--schedule-refresh buffer refresh))))
+     (lambda ()
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (supertag-view-stream--cancel-refresh)))))))
 
 (defun supertag-view-stream--register-view ()
   "Register the Stream Adapter when needed."

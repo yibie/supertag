@@ -103,7 +103,14 @@ is an error, not a guess.
 
 The three outline conditions read containment, which Org already records: a heading
 sits under another heading, and a top-level heading sits under its file. Nothing has to
-be linked by hand for them, and they cost nothing to keep true. A heading whose ancestors
+be linked by hand for them, and they cost nothing to keep true.
+
+A vault written by an older version stored the file node as every heading's parent. It
+repairs itself: loading such a database rebuilds `:parent-id` from the outline already in
+it (`:olp` and `:position`), after the pre-migration snapshot, so no rescan and no Org file
+are involved. Restart Emacs to load the new code. `M-x supertag-doctor` reports any node
+still parented by its file, which happens only with `supertag-db-auto-migrate` off; then
+`M-x supertag-migrate-run` does the same repair by hand. A heading whose ancestors
 carry no ID is a node only if it has one itself; its `:parent-id` skips over the
 unidentified ones to the nearest heading that has an ID, or to the file node.
 

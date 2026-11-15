@@ -544,7 +544,7 @@ after the real write and before verification reads it back."
 
 (defconst supertag-canon-test-n1-fixture
   ";; -*- mode: lisp-data; coding: utf-8-unix -*-
-;; supertag-db canonical format 1, data version 7.2.0
+;; supertag-db canonical format 1, data version 7.3.0
 (:incompatible-notice \"This DB uses org-supertag >= 6.0 canonical format. An org-supertag < 6.0 (e.g. 5.9.x) session reads only this single header form as its ENTIRE database via one `read' call and will show zero nodes/tags -- your data is NOT lost, it is still in this file below this line, but do not keep editing or saving from that old session. To downgrade, restore the newest backups/supertag-db-preformat6-*.el snapshot over this file (see supertag--persistence--write-store-atomically / README \\\"Syncing across machines\\\").\" :supertag-format 1 :version \"5.0.0\")
 (:collection :boards :id \"board-1\" :data (:id \"board-1\" :name \"Board One\" :type :board))
 (:collection :field-values :id \"n1\" :data (:supertag-hash-table ((\"effort\" . 2) (\"priority\" . \"P-n1\"))))

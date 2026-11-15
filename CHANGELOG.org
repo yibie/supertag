@@ -11,12 +11,15 @@
   =(siblings NODE)= what shares its parent.  =NODE= is an ID or a title
   exactly one node carries.  They compose with the other conditions, e.g.
   =(and (under "Book A") (todo "TODO"))=.
-- Existing vaults need one full rescan, =M-x supertag-sync-full-rescan=: an
-  ordinary sync leaves a file whose text did not change unparsed, so the
-  old =:parent-id= would stay there and =(under ...)= would be wrong for
-  every untouched file.  There is no schema change and nothing to migrate.
-  =supertag-doctor= now counts those nodes ("8. Outline"), so an outdated
-  vault says so instead of answering the wrong list.
+- An existing vault repairs itself as the database loads: data version
+  7.3.0 rebuilds every =:parent-id= from the outline already in the store,
+  =:olp= and =:position=, after the usual pre-migration snapshot.  No
+  rescan, no Org file, no command.  Restart Emacs so the new code is what
+  loads.
+- =supertag-doctor= counts nodes whose parent is still their file ("8.
+  Outline").  It reads 0 after that load; it is non-zero only where
+  =supertag-db-auto-migrate= is nil, and then =M-x supertag-migrate-run=
+  applies the same repair by hand.
 ** Links in property values are no longer read
 - A link written in a property value is ignored.  Org keeps a node
   property's value as plain text, so its element tree holds no link there:

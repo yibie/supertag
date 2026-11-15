@@ -95,6 +95,12 @@ Lisp 入口：
 不需要手写任何链接，也不需要维护。祖先没有 ID 的标题不会成为节点；节点的 `:parent-id`
 会跳过这些没有 ID 的层级，指到最近一个有 ID 的标题，或者文件节点。
 
+旧版本写下的库把所有标题的父节点都存成文件节点。它会自己修好：加载时用库里已有的
+`:olp` 和 `:position` 重建 `:parent-id`，并在迁移前照例留快照 —— 不需要重扫，也不需要读
+Org 文件。重启 Emacs 才会加载新代码。`M-x supertag-doctor` 会报出仍然是"父节点是文件"
+的节点，这种情况只会在 `supertag-db-auto-migrate` 关闭时出现；那时用
+`M-x supertag-migrate-run` 手动做同样的修复。
+
 `todo` 读的是标题状态，不是自定义属性；同理 `tag` 也不会当成同名属性。想查名为
 `todo`、`tag` 的抽屉属性，写成 `(property "todo" "custom")`。
 

@@ -254,6 +254,72 @@ non-nil when any record's disposition changed."
       (when (= (hash-table-count pending) 0) (remhash :legacy-extends store)))
     changed))
 
+(defun supertag-migrate--entry-parent (entry entries root)
+  "Return the ID ENTRY's outline position puts it under, or nil.
+ENTRIES are the nodes of one file; ROOT is its file node entry, or nil.
+The parent is the nearest preceding heading whose titles are a proper prefix
+of this one's `:olp'; titles repeat, so `:position' decides, as Org does."
+  (let* ((node (cdr entry))
+         (olp (plist-get node :olp))
+         (pos (plist-get node :position)))
+    (cond
+     ((not (and (listp olp) (consp olp))) nil)
+     ((null (cdr olp)) (car-safe root))
+     (t
+      (let (best)
+        (dolist (other entries)
+          (let* ((onode (cdr other))
+                 (oolp (plist-get onode :olp))
+                 (opos (plist-get onode :position))
+                 (olen (and (listp oolp) (length oolp))))
+            (when (and olen
+                       (< olen (length olp))
+                       (equal oolp (cl-subseq olp 0 olen))
+                       (not (eq other entry))
+                       (numberp pos) (numberp opos) (< opos pos))
+              (let ((best-olp (and best (plist-get (cdr best) :olp))))
+                (when (or (null best)
+                          (> olen (length best-olp))
+                          (and (= olen (length best-olp))
+                               (> opos (plist-get (cdr best) :position))))
+                  (setq best other))))))
+        (or (car-safe best) (car-safe root)))))))
+
+(defun supertag-migrate--outline-parents (nodes)
+  "Return a hash of node ID to the parent ID its outline position implies.
+NODES maps ID to node.  The outline is already in the data: `:olp' holds the
+titles of a heading's ancestors and `:position' their order in the file."
+  (let ((by-file (make-hash-table :test 'equal))
+        (parents (make-hash-table :test 'equal)))
+    (maphash
+     (lambda (id node)
+       (when-let* ((file (plist-get node :file)))
+         (puthash file (cons (cons id node) (gethash file by-file)) by-file)))
+     nodes)
+    (maphash
+     (lambda (_file entries)
+       (let ((root (car (cl-remove-if-not
+                         (lambda (entry) (eq 0 (plist-get (cdr entry) :level)))
+                         entries))))
+         (dolist (entry entries)
+           (when-let* ((parent (supertag-migrate--entry-parent entry entries root)))
+             (puthash (car entry) parent parents)))))
+     by-file)
+    parents))
+
+(defun supertag-migrate--rebuild-parent-ids (store)
+  "Point each node's `:parent-id' at the heading the outline puts it under.
+An earlier Supertag recorded the file node there for every heading, which
+left the outline unqueryable.  The repair reads `:olp' and `:position', so
+it needs no Org file and no rescan."
+  (let ((nodes (gethash :nodes store)))
+    (maphash
+     (lambda (id parent)
+       (when-let* ((node (gethash id nodes)))
+         (unless (equal parent (plist-get node :parent-id))
+           (puthash id (plist-put (copy-sequence node) :parent-id parent) nodes))))
+     (supertag-migrate--outline-parents nodes))))
+
 (defun supertag-migrate--db-steps (store)
   "Perform DB-only steps before the version stamp; never write Org."
   (supertag--migrate-4x-to-5x store)
@@ -266,6 +332,8 @@ non-nil when any record's disposition changed."
                (when (and (plist-get node :pos) (not (plist-get node :position)))
                  (setq node (plist-put node :position (plist-get node :pos))))
                (puthash id node (gethash :nodes store)))) (gethash :nodes store))
+  ;; After :file and :position are known, and before anything reads parents.
+  (supertag-migrate--rebuild-parent-ids store)
   (supertag-migrate--extract-fields store)
   (supertag-migrate--explain-extends store)
   (supertag-migrate--apply-legacy-extends store)

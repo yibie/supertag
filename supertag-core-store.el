@@ -258,7 +258,7 @@ on the next save.  `:queries' was retired on 2026-09-06: the loader
       (supertag-emit-event :store-changed (list collection id) nil canonical))
     canonical))
 
-(defconst supertag-data-version "7.2.0"
+(defconst supertag-data-version "7.3.0"
   "Current data format version.
 Used for data format compatibility checks and automatic migration.
 

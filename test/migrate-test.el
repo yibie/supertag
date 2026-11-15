@@ -33,9 +33,51 @@ verification read."
           (funcall real (point-min) (point-max) file nil 'silent))))))
 
 (ert-deftest supertag-migrate-seven-gate-and-commands ()
-  (should (equal supertag-data-version "7.2.0"))
+  (should (equal supertag-data-version "7.3.0"))
   (dolist (f '(supertag-migrate-run supertag-migrate-status supertag-migrate-preview supertag-migrate-apply))
     (should (commandp f))))
+
+(ert-deftest supertag-migrate-rebuilds-parents-from-the-outline ()
+  "A store whose parents are all the file node is repaired on migration.
+The outline is already there in `:olp' and `:position', so no Org file and
+no rescan are involved.  Duplicate titles are decided by position, the way
+Org nests them."
+  (let ((nodes (make-hash-table :test 'equal)))
+    (dolist (row `(("file" :level 0 :file "/n/a.org" :position 1)
+                   ("parent" :level 1 :file "/n/a.org" :position 20
+                    :olp ("Parent"))
+                   ("kid" :level 2 :file "/n/a.org" :position 40
+                    :olp ("Parent" "Kid"))
+                   ("kid2" :level 2 :file "/n/a.org" :position 60
+                    :olp ("Parent" "Kid2"))
+                   ("deep" :level 3 :file "/n/a.org" :position 80
+                    :olp ("Parent" "Kid2" "Deep"))
+                   ;; Two siblings carrying one title: the second parent,
+                   ;; by position, owns what follows it.
+                   ("dup-a" :level 1 :file "/n/a.org" :position 100
+                    :olp ("Dup"))
+                   ("dup-b" :level 1 :file "/n/a.org" :position 120
+                    :olp ("Dup"))
+                   ("under-dup" :level 2 :file "/n/a.org" :position 140
+                    :olp ("Dup" "Under"))))
+      ;; Every heading was stored with the file node as its parent; the
+      ;; file node itself has none.
+      (let ((node (copy-sequence (cdr row))))
+        (when (plist-get node :olp)
+          (setq node (plist-put node :parent-id "file")))
+        (puthash (car row) node nodes)))
+    (let ((store (make-hash-table :test 'equal)))
+      (puthash :nodes nodes store)
+      (supertag-migrate--rebuild-parent-ids store)
+      (dolist (row '(("file" . nil)
+                     ("parent" . "file")
+                     ("kid" . "parent")
+                     ("kid2" . "parent")
+                     ("deep" . "kid2")
+                     ("dup-a" . "file")
+                     ("dup-b" . "file")
+                     ("under-dup" . "dup-b")))
+        (should (equal (cdr row) (plist-get (gethash (car row) nodes) :parent-id)))))))
 
 (defun supertag-migrate-test-old-store (file)
   "Build a synthetic 6.1 Store with all retired source shapes."
@@ -104,7 +146,7 @@ verification read."
                      (funcall step store)
                      (should (equal "6.1.0" (gethash :version store))))))
           (supertag-load-store))
-        (should (equal "7.2.0" (gethash :version supertag--store)))
+        (should (equal "7.3.0" (gethash :version supertag--store)))
         (should-not (equal bytes (supertag-migrate--bytes supertag-db-file))))
       (dolist (key supertag-migrate--field-roots)
         (should (eq 'absent (gethash key supertag--store 'absent))))
@@ -308,7 +350,7 @@ save is not treated as an empty-store protective skip."
     (let ((supertag-db-auto-migrate t) (disk (supertag-document-test-disk file)))
       (supertag-migrate-test-write-old (supertag-migrate-test-hierarchy-store file))
       (supertag-load-store)
-      (should (equal "7.2.0" (gethash :version supertag--store)))
+      (should (equal "7.3.0" (gethash :version supertag--store)))
       (should (equal disk (supertag-document-test-disk file)))
       ;; Every resolvable record is written straight onto the Tag entity.
       (should (equal (list "media") (plist-get (supertag-tag-get "book") :extends)))

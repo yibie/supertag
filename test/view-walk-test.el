@@ -167,5 +167,14 @@ sixth that the candidate cap drops."
       (should (string-match-p "stale" (plist-get state :status)))
       (should-not (gethash "root" (plist-get state :edges))))))
 
+(ert-deftest supertag-view-walk-discovery-shows-the-trail ()
+  "Discovery renders the trail while one is open; the cards otherwise."
+  (skip-unless (require 'supertag-discovery nil t))
+  (with-temp-buffer
+    (let ((supertag-discovery--walk-state (supertag-view-walk-state "root")))
+      (let ((state (supertag-discovery--build-view-state nil)))
+        (should (eq :walk (plist-get state :mode)))
+        (should (eq supertag-discovery--walk-state (plist-get state :walk)))))))
+
 (provide 'view-walk-test)
 ;;; view-walk-test.el ends here

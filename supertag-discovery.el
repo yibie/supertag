@@ -24,6 +24,7 @@
 (require 'supertag-tag)
 (require 'supertag-query)
 (require 'supertag-view-framework)
+(require 'supertag-view-walk)
 
 (declare-function supertag-reference-materialize-at-point
                   "supertag-link"
@@ -73,6 +74,9 @@ its score; the keyword matches are sorted by the same score."
 
 (defvar-local supertag-discovery--marked-nodes nil
   "Node IDs explicitly marked in this Discovery buffer, newest first.")
+
+(defvar-local supertag-discovery--walk-state nil
+  "The semantic trail this Discovery buffer shows, or nil for the cards.")
 
 (defvar-local supertag-discovery--origin-marker nil
   "Live marker for this Discovery invocation's insertion origin.")
@@ -202,6 +206,11 @@ Handles both time stamps (list) and date strings."
     (define-key map (kbd "s") #'supertag-discovery-search)
     (define-key map (kbd "g") #'supertag-discovery-refresh)
     (define-key map (kbd "A") #'supertag-view-toggle-archived)
+    (define-key map (kbd "w") #'supertag-view-walk-toggle)
+    (define-key map (kbd "e") #'supertag-view-walk-expand)
+    (define-key map (kbd "b") #'supertag-view-walk-collapse)
+    (define-key map (kbd "c") #'supertag-view-walk-copy-route)
+    (define-key map (kbd "S") #'supertag-view-walk-new-root)
     (define-key map (kbd "q") #'supertag-discovery-quit)
     (define-key map (kbd "i") #'supertag-discovery-insert-references)
     map))
@@ -383,7 +392,15 @@ says why nothing was scored when semantic search could not run."
 
 (defun supertag-discovery--build-view-state (input)
   "Build Discovery view state from INPUT.
-A search lists keyword matches first, then notes close in meaning."
+A search lists keyword matches first, then notes close in meaning; a walk
+shows the trail this buffer holds, whatever INPUT asks for."
+  (if supertag-discovery--walk-state
+      (list :mode :walk :walk supertag-discovery--walk-state
+            :keywords nil)
+    (supertag-discovery--build-card-state input)))
+
+(defun supertag-discovery--build-card-state (input)
+  "Build the card view state Discovery shows when no trail is open."
   (let* ((mode (or (plist-get input :mode) :sample))
          (keywords (plist-get input :keywords))
          ;; Org keeps archived entries out of daily views; a search says
@@ -489,6 +506,12 @@ SCORE, when given, is the card's similarity to a meaning search."
           :children children)))
 
 (defun supertag-discovery--textui-frame (width)
+  "Render Discovery at WIDTH: the trail when one is open, else the cards."
+  (if (eq (plist-get textui-state :mode) :walk)
+      (supertag-discovery--walk-frame textui-state width)
+    (supertag-discovery--card-frame width)))
+
+(defun supertag-discovery--card-frame (width)
   "Render the compact Discovery reading page from cached state at WIDTH.
 Layout refreshes never resample notes or rerun queries."
   (let* ((state textui-state)
@@ -603,20 +626,177 @@ Layout refreshes never resample notes or rerun queries."
   (supertag-view-open 'discovery
                       (list :mode mode :keywords keyword-list :nodes nodes)))
 
+;;; --- Walk: a semantic trail ---
+;;
+;; A trail is the walk module's state, rendered instead of the cards.  The
+;; buffer keeps it in `supertag-discovery--walk-state'; everything else here
+;; only moves between that state and the view.
+
+(defun supertag-discovery--walk-require-state ()
+  "Return this buffer's trail, or signal when none is open."
+  (or supertag-discovery--walk-state
+      (user-error "No trail open; w opens one")))
+
+(defun supertag-discovery--walk-id-at-point ()
+  "Return the node at point, falling back to the trail's root."
+  (or (supertag-discovery--current-node-id)
+      (plist-get supertag-discovery--walk-state :root)))
+
+(defun supertag-discovery--walk-refresh ()
+  "Re-render this buffer after the trail changed."
+  (let ((textui-state (plist-put (copy-sequence textui-state)
+                                 :walk supertag-discovery--walk-state)))
+    (setq-local textui-state textui-state))
+  (supertag-view-refresh))
+
+(defun supertag-view-walk-toggle ()
+  "Show the cards, or open a trail from the note at point."
+  (interactive)
+  (supertag-view--require-context 'discovery)
+  (if supertag-discovery--walk-state
+      (progn
+        (setq supertag-discovery--walk-state nil)
+        (supertag-view-refresh)
+        (message "Discovery: cards"))
+    (let ((id (supertag-discovery--walk-id-at-point)))
+      (unless id
+        (user-error "Point is not on a note, and no sample is available"))
+      (setq supertag-discovery--walk-state (supertag-view-walk-state id))
+      (supertag-view-refresh)
+      (message "Discovery: trail from %s" id))))
+
+(defun supertag-view-walk-new-root ()
+  "Start a new trail from a random note."
+  (interactive)
+  (supertag-view--require-context 'discovery)
+  (supertag-discovery--walk-require-state)
+  (let ((node (car (supertag-discovery--sample-nodes))))
+    (unless node
+      (user-error "No notes to start from"))
+    (setq supertag-discovery--walk-state
+          (supertag-view-walk-state (plist-get node :id)))
+    (supertag-discovery--walk-refresh)))
+
+(defun supertag-view-walk-expand ()
+  "Expand the note at point into its closest notes."
+  (interactive)
+  (supertag-view--require-context 'discovery)
+  (supertag-discovery--walk-require-state)
+  (let ((id (supertag-discovery--walk-id-at-point)))
+    (unless id
+      (user-error "Point is not on a note of the trail"))
+    (setq supertag-discovery--walk-state
+          (supertag-view-walk-expand-in supertag-discovery--walk-state id))
+    (supertag-discovery--walk-refresh)
+    (when-let* ((status (plist-get supertag-discovery--walk-state :status)))
+      (message "%s" status))))
+
+(defun supertag-view-walk-collapse ()
+  "Hide the branch under the note at point."
+  (interactive)
+  (supertag-view--require-context 'discovery)
+  (supertag-discovery--walk-require-state)
+  (let ((id (supertag-discovery--walk-id-at-point)))
+    (unless id
+      (user-error "Point is not on a note of the trail"))
+    (setq supertag-discovery--walk-state
+          (supertag-view-walk-collapse-in supertag-discovery--walk-state id))
+    (supertag-discovery--walk-refresh)))
+
+(defun supertag-view-walk-copy-route ()
+  "Copy the route from the root to the note at point as Org links."
+  (interactive)
+  (supertag-view--require-context 'discovery)
+  (let* ((state (supertag-discovery--walk-require-state))
+         (id (supertag-discovery--walk-id-at-point)))
+    (unless id
+      (user-error "Point is not on a note of the trail"))
+    (kill-new (mapconcat (lambda (step)
+                           (format "[[id:%s][%s]]" (car step) (cadr step)))
+                         (supertag-view-walk-route state id)
+                         "\n"))
+    (message "Copied %d step%s of the route"
+             (length (supertag-view-walk-route state id))
+             (if (= 1 (length (supertag-view-walk-route state id))) "" "s"))))
+
+(defun supertag-discovery--walk-row (row width)
+  "Return ROW of the trail as a TextUI line sized to WIDTH."
+  (pcase-let ((`(,depth ,id ,title ,band ,marker) row))
+    (let* ((head (if (> depth 0)
+                     (concat (make-string (* 2 depth) ?\s) (or marker "├─") " ")
+                   "  "))
+           (label (pcase band
+                    ('strong "STRONG")
+                    ('related "RELATED")
+                    ('exploratory "EXPLORATORY")
+                    (_ "")))
+           (room (max 8 (- width (string-width head) (string-width label) 2)))
+           (text (truncate-string-to-width title room nil nil "…"))
+           (padding (make-string (max 1 (- room (string-width text))) ?\s))
+           (line (concat (propertize head 'face 'supertag-view-mute)
+                         (propertize text 'face 'supertag-discovery-title)
+                         (propertize (concat padding label)
+                                     'face 'supertag-view-mute))))
+      (supertag-discovery--text
+       (propertize line 'node-id id 'supertag-entity-id id)))))
+
+(defun supertag-discovery--walk-frame (state width)
+  "Render the trail in STATE at WIDTH."
+  (let* ((walk (plist-get state :walk))
+         (rows (supertag-view-walk-rows walk))
+         (status (plist-get walk :status))
+         (expanded (and (hash-table-p (plist-get walk :expanded))
+                        (hash-table-count (plist-get walk :expanded)))))
+    (list
+     (list :type :flex :direction :column :gap 1 :children
+           (list
+            (supertag-discovery--text "Supertag Discovery / Walk"
+                                      'supertag-discovery-title)
+            (list :type :flex :direction :column :gap 0 :children
+                  (append
+                   (list (supertag-discovery--text
+                          (format "%d notes on the trail, %d expanded."
+                                  (length rows) (or expanded 0))
+                          'supertag-view-mute))
+                   (when status
+                     (list (supertag-discovery--text status 'supertag-view-mute)))))
+            (list :type :flex :direction (if (< width 70) :column :row) :gap 2
+                  :children
+                  (list (supertag-discovery--action " NEW ROOT " #'supertag-view-walk-new-root)
+                        (supertag-discovery--action " EXPAND " #'supertag-view-walk-expand)
+                        (supertag-discovery--action " COLLAPSE " #'supertag-view-walk-collapse)
+                        (supertag-discovery--action " COPY ROUTE " #'supertag-view-walk-copy-route)
+                        (supertag-discovery--action " CARDS " #'supertag-view-walk-toggle)))
+            (list :type :flex :direction :column :gap 0
+                  :children
+                  (or (mapcar (lambda (row)
+                                (supertag-discovery--walk-row row width))
+                              rows)
+                      (list (supertag-discovery--text
+                             "No notes on the trail." 'supertag-view-mute))))
+            (supertag-discovery--text
+             "RET Open   e Expand   b Collapse   c Copy route   S New root   w Cards   q Quit"
+             'supertag-view-mute))))))
+
 ;;; --- Navigation Functions ---
 
 (defun supertag-discovery-highlight-current ()
-  "Highlight the bordered card containing the selected entity."
+  "Highlight the bordered card, or the trail row, of the selected entity."
   (remove-overlays (point-min) (point-max) 'supertag-discovery t)
   (when (get-text-property (point) 'node-id)
-    (save-excursion
-      (when (re-search-backward "^┌" nil t)
-        (let ((start (point)))
-          (when (re-search-forward "^└.*┘" nil t)
-            (let ((overlay (make-overlay start (line-end-position))))
-              (overlay-put overlay 'face 'supertag-discovery-current)
-              (overlay-put overlay 'supertag-discovery t)
-              (overlay-put overlay 'evaporate t))))))))
+    (if (eq (plist-get textui-state :mode) :walk)
+        (let ((overlay (make-overlay (line-beginning-position) (line-end-position))))
+          (overlay-put overlay 'face 'supertag-discovery-current)
+          (overlay-put overlay 'supertag-discovery t)
+          (overlay-put overlay 'evaporate t))
+      (save-excursion
+        (when (re-search-backward "^┌" nil t)
+          (let ((start (point)))
+            (when (re-search-forward "^└.*┘" nil t)
+              (let ((overlay (make-overlay start (line-end-position))))
+                (overlay-put overlay 'face 'supertag-discovery-current)
+                (overlay-put overlay 'supertag-discovery t)
+                (overlay-put overlay 'evaporate t)))))))))
 
 (defun supertag-discovery--card-starts ()
   "Return one position per rendered entity, in reading order."

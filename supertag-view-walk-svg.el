@@ -36,41 +36,61 @@
   "Font size in pixels for the titles drawn in the image."
   :type 'natnum :group 'supertag-view-walk-svg)
 
-(defconst supertag-view-walk-svg--background-face 'supertag-view-panel
-  "Face whose background fills the image.")
-(defconst supertag-view-walk-svg--border-face 'supertag-view-panel)
-(defconst supertag-view-walk-svg--title-face 'supertag-view-entry)
-(defconst supertag-view-walk-svg--mute-face 'supertag-view-mute)
+(require 'supertag-view-framework nil t)
+(defvar supertag-view-palette)
+(defvar supertag-view--local-palette)
 
-(defun supertag-view-walk-svg--color (face attribute fallback)
-  "Return FACE's ATTRIBUTE as a hex color, or FALLBACK."
-  (let ((value (ignore-errors
-                 (face-attribute face attribute nil t))))
+(defun supertag-view-walk-svg--role (face attribute)
+  "Return FACE's ATTRIBUTE from the view palette in force, or nil.
+Palettes are data (`supertag-view-palettes'), so a view that remaps its
+faces cannot hide the colour from an image; `face-attribute' would."
+  (when (boundp 'supertag-view-palettes)
+    (let* ((name (or (and (boundp 'supertag-view--local-palette)
+                          supertag-view--local-palette)
+                     (and (boundp 'supertag-view-palette) supertag-view-palette)
+                     'neon))
+           (palette (assq name supertag-view-palettes))
+           (entry (and palette (assq face (cdr palette))))
+           (light (and entry (cadr entry)))
+           (dark (and entry (cddr entry)))
+           (spec (if (eq (frame-parameter nil 'background-mode) 'dark) dark light)))
+      (plist-get spec attribute))))
+
+(defun supertag-view-walk-svg--face (face attribute fallback)
+  "Return FACE's ATTRIBUTE from the frame, or FALLBACK."
+  (let ((value (ignore-errors (face-attribute face attribute nil t))))
     (if (and (stringp value) (not (string-empty-p value))
              (not (eq value 'unspecified)))
         value
       fallback)))
 
 (defun supertag-view-walk-svg--palette ()
-  "Return the colors the image is drawn with, read from faces."
-  (list :background (supertag-view-walk-svg--color
-                     supertag-view-walk-svg--background-face :background "#1f1f1f")
-        :border (supertag-view-walk-svg--color
-                 supertag-view-walk-svg--border-face :foreground "#4a4a4a")
-        :surface (supertag-view-walk-svg--color
-                  'supertag-view-surface :background "#262626")
-        :title (supertag-view-walk-svg--color
-                supertag-view-walk-svg--title-face :foreground "#e6e6e6")
-        :mute (supertag-view-walk-svg--color
-               supertag-view-walk-svg--mute-face :foreground "#8a8a8a")
-        :cursor (supertag-view-walk-svg--color
-                 'supertag-discovery-current :background "#4a6fa5")))
+  "Return the colors the image is drawn with.
+The panel and the band bars come from the view palette's data; the text and
+the cursor come from the frame's own faces, which is what the rows below
+the image use."
+  (list
+   :background (or (supertag-view-walk-svg--role 'supertag-view-panel :background)
+                   (supertag-view-walk-svg--face 'default :background "#1f1f1f"))
+   :surface (or (supertag-view-walk-svg--role 'supertag-view-panel :background)
+                (supertag-view-walk-svg--face 'default :background "#1f1f1f"))
+   :border (or (supertag-view-walk-svg--role 'supertag-view-rule :foreground)
+               (supertag-view-walk-svg--face 'default :foreground "#8a8a8a"))
+   :title (supertag-view-walk-svg--face 'default :foreground "#e6e6e6")
+   :mute (or (supertag-view-walk-svg--role 'supertag-view-rule :foreground)
+             (supertag-view-walk-svg--face 'default :foreground "#8a8a8a"))
+   :cursor (or (supertag-view-walk-svg--face 'region :background "#4a6fa5")
+               (supertag-view-walk-svg--role 'supertag-view-chip1 :background))))
 
 (defun supertag-view-walk-svg--band-color (band palette)
-  "Return PALETTE's color for relation BAND."
+  "Return PALETTE's color for relation BAND.
+A band is an area, so it takes a chip background when the palette has one
+and falls back to the palette's rule colour."
   (pcase band
-    ('strong (plist-get palette :title))
-    ('related (plist-get palette :mute))
+    ('strong (or (supertag-view-walk-svg--role 'supertag-view-chip2 :background)
+                 (plist-get palette :title)))
+    ('related (or (supertag-view-walk-svg--role 'supertag-view-chip3 :background)
+                  (plist-get palette :mute)))
     (_ (plist-get palette :border))))
 
 (defun supertag-view-walk-svg--fit (text max-pixels)

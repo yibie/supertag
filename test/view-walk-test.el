@@ -272,5 +272,19 @@ the pre-order recursion never terminates."
           (should (= first calls))
           (should (> first 0)))))))
 
+(ert-deftest supertag-view-walk-svg-reads-the-view-palette ()
+  "The image takes its panel and band colours from the palette's data.
+Reading `face-attribute' instead returns the theme's colours, which are the
+wrong side of a light palette: the titles came out pale on the paper panel
+and the image was unreadable."
+  (skip-unless (require 'supertag-view-walk-svg nil t))
+  (skip-unless (require 'supertag-view-framework nil t))
+  (let ((supertag-view-palette 'paper))
+    (cl-letf (((symbol-function 'frame-parameter)
+               (lambda (&rest _) 'light)))
+      (should (equal "#f3ede1" (plist-get (supertag-view-walk-svg--palette) :background)))
+      (should (equal "#f2dd9a" (supertag-view-walk-svg--band-color 'strong
+                                                                   (supertag-view-walk-svg--palette)))))))
+
 (provide 'view-walk-test)
 ;;; view-walk-test.el ends here

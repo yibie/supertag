@@ -739,9 +739,12 @@ button pressed from the action row still acts on the trail."
            ;; title, and the band label goes before the title would leave the
            ;; window: no line may pass the width.
            (max-indent (max 0 (- width (string-width label) 12)))
-           (indent (min (* 2 depth) max-indent))
+           (indent (min (1- depth) (max 0 (/ max-indent 2))))
+           ;; Indentation is drawn with guide characters, not spaces: the
+           ;; text layout drops leading spaces, and a guide also says which
+           ;; ancestors continue below the row.
            (head (if (> depth 0)
-                     (concat (make-string indent ?\s) (or marker "├─") " ")
+                     (concat (make-string indent ?│) (or marker "├─") " ")
                    "  "))
            (room (max 4 (- width (string-width head) (string-width label) 2)))
            (text (truncate-string-to-width title room nil nil "…"))

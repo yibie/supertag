@@ -84,11 +84,9 @@ the image use."
   (list
    :background (or (supertag-view-walk-svg--role 'supertag-view-panel :background)
                    (supertag-view-walk-svg--face 'default :background "#1f1f1f"))
-   ;; The selected row's tint: the theme's own selection colour when it has
-   ;; one, so the row reads as chosen rather than as another band.
-   :surface (or (supertag-view-walk-svg--face 'region :background "#d8d8d8")
-                (supertag-view-walk-svg--role 'supertag-view-chip3 :background))
-   :selected-text (supertag-view-walk-svg--face 'default :foreground "#e6e6e6")
+   ;; The selected row's tint comes from the palette, not the theme's
+   ;; `region' face: a theme may paint that one black, which hides the text.
+   :surface (supertag-view-walk-svg--role 'supertag-view-chip3 :background)
    :border (or (supertag-view-walk-svg--role 'supertag-view-rule :foreground)
                (supertag-view-walk-svg--face 'default :foreground "#8a8a8a"))
    :title (supertag-view-walk-svg--face 'default :foreground "#e6e6e6")

@@ -32,6 +32,11 @@
 (require 'supertag-semantic nil t)
 
 (declare-function supertag-semantic--ensure "supertag-semantic" ())
+(declare-function supertag-goto-node "supertag-node" (id &optional other-window))
+(declare-function supertag-view-walk-svg--data "supertag-view-walk-svg"
+                  (scene width palette &optional cursor-id-holder))
+(declare-function supertag-view-walk-svg--palette "supertag-view-walk-svg" ())
+(declare-function supertag-view-walk-svg--row-height "supertag-view-walk-svg" ())
 (declare-function supertag-semantic--node "supertag-semantic" (id))
 (declare-function supertag-semantic--hash "supertag-semantic" (node))
 (declare-function supertag-semantic--score "supertag-semantic" (a b))
@@ -394,6 +399,249 @@ The marker names the branch corner of a child row, or nil for the root."
                      ((gethash id last-child) "└─")
                      (t "├─")))))
      rows)))
+
+;;; The view buffer
+;;
+;; A trail is its own buffer, in plain `special-mode' rather than TextUI: the
+;; image is inserted whole and takes a keymap, so the mouse lands on a node
+;; instead of on a slice TextUI would have to count.
+
+(defvar-local supertag-view-walk--state nil
+  "The trail this buffer shows.")
+
+(defvar-local supertag-view-walk--selection nil
+  "The node the cursor and the buttons act on.")
+
+(defvar supertag-view-walk-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] #'supertag-view-walk-mouse-select)
+    (define-key map [double-mouse-1] #'supertag-view-walk-mouse-expand)
+    map)
+  "Mouse map for the image in a walk buffer.")
+
+(defun supertag-view-walk--ids ()
+  "Return the visible ids of this buffer's trail, in row order."
+  (mapcar #'cadr (supertag-view-walk-rows supertag-view-walk--state)))
+
+(defun supertag-view-walk--redraw ()
+  "Re-render this buffer from its state and selection."
+  (supertag-view-walk-render))
+
+(defun supertag-view-walk-open (&optional node-id)
+  "Open a trail from NODE-ID, the note at point, or a random note."
+  (interactive)
+  (let ((id (or node-id
+                (get-text-property (point) 'node-id)
+                (get-text-property (point) 'supertag-entity-id)
+                (supertag-view-walk--random-id))))
+    (unless id
+      (user-error "No note to start the trail from"))
+    (pop-to-buffer (get-buffer-create "*Supertag Walk*"))
+    (supertag-view-walk-mode)
+    (setq supertag-view-walk--state (supertag-view-walk-state id)
+          supertag-view-walk--selection id)
+    (supertag-view-walk--redraw)))
+
+(defun supertag-view-walk--random-id ()
+  "Return a random projected node id, or nil."
+  (let ((ids (let (acc)
+               (maphash (lambda (id node)
+                          (unless (and (not supertag-view-walk-include-archived)
+                                       (supertag-node-archived-p node))
+                            (push id acc)))
+                        (or (supertag-store-get-collection :nodes)
+                            (make-hash-table :test 'equal)))
+               acc)))
+    (and ids (nth (random (length ids)) ids))))
+
+(defun supertag-view-walk-select (delta)
+  "Move the selection DELTA rows and redraw the cursor."
+  (let* ((ids (supertag-view-walk--ids))
+         (current (or supertag-view-walk--selection (plist-get supertag-view-walk--state :root)))
+         (index (or (cl-position current ids :test #'equal) 0))
+         (next (nth (max 0 (min (1- (length ids)) (+ index delta))) ids)))
+    (when next
+      (setq supertag-view-walk--selection next)
+      (supertag-view-walk--redraw))))
+
+(defun supertag-view-walk-next-node ()
+  "Select the next row of the trail."
+  (interactive)
+  (supertag-view-walk-select 1))
+
+(defun supertag-view-walk-previous-node ()
+  "Select the previous row of the trail."
+  (interactive)
+  (supertag-view-walk-select -1))
+
+(defun supertag-view-walk-expand ()
+  "Expand the selected note into its closest notes."
+  (interactive)
+  (unless supertag-view-walk--state
+    (user-error "No trail open"))
+  (let ((id (or supertag-view-walk--selection
+                (plist-get supertag-view-walk--state :root))))
+    (setq supertag-view-walk--state
+          (supertag-view-walk-expand-in supertag-view-walk--state id))
+    ;; A new child is the reason the reader pressed the key; select the first.
+    (when-let* ((child (car (gethash id (plist-get supertag-view-walk--state :edges)))))
+      (setq supertag-view-walk--selection child))
+    (supertag-view-walk--redraw)
+    (when-let* ((status (plist-get supertag-view-walk--state :status)))
+      (message "%s" status))))
+
+(defun supertag-view-walk-collapse ()
+  "Hide the branch under the selected note."
+  (interactive)
+  (unless supertag-view-walk--state
+    (user-error "No trail open"))
+  (setq supertag-view-walk--state
+        (supertag-view-walk-collapse-in supertag-view-walk--state
+                                        (or supertag-view-walk--selection
+                                            (plist-get supertag-view-walk--state :root))))
+  (supertag-view-walk--redraw))
+
+(defun supertag-view-walk-new-root ()
+  "Start the trail again from a random note."
+  (interactive)
+  (let ((id (supertag-view-walk--random-id)))
+    (unless id (user-error "No notes to start from"))
+    (setq supertag-view-walk--state (supertag-view-walk-state id)
+          supertag-view-walk--selection id)
+    (supertag-view-walk--redraw)))
+
+(defun supertag-view-walk-open-node ()
+  "Visit the selected note in its Org buffer."
+  (interactive)
+  (when-let* ((id (or supertag-view-walk--selection
+                      (plist-get supertag-view-walk--state :root))))
+    (supertag-goto-node id)))
+
+(defun supertag-view-walk-copy-route ()
+  "Copy the route from the root to the selected note as Org links."
+  (interactive)
+  (unless supertag-view-walk--state
+    (user-error "No trail open"))
+  (let* ((id (or supertag-view-walk--selection
+                  (plist-get supertag-view-walk--state :root)))
+         (route (supertag-view-walk-route supertag-view-walk--state id)))
+    (kill-new (mapconcat (lambda (step)
+                           (format "[[id:%s][%s]]"
+                                   (car step)
+                                   (replace-regexp-in-string "]" "\\]" (cadr step))))
+                         route "\n"))
+    (message "Copied %d step%s of the route" (length route)
+             (if (= 1 (length route)) "" "s"))))
+
+(defun supertag-view-walk--row-at (event)
+  "Return the node the mouse EVENT landed on, reading the image's y."
+  (let* ((start (event-start event))
+         (y (cdr (ignore-errors (posn-object-x-y start))))
+         (ids (supertag-view-walk--ids))
+         (height (supertag-view-walk-svg--row-height)))
+    (when (and (numberp y) (> (length ids) 0))
+      (nth (max 0 (min (1- (length ids)) (floor (/ y (float height))))) ids))))
+
+(defun supertag-view-walk-mouse-select (event)
+  "Select the row the mouse EVENT landed on."
+  (interactive "e")
+  (when-let* ((id (supertag-view-walk--row-at event)))
+    (setq supertag-view-walk--selection id)
+    (supertag-view-walk--redraw)))
+
+(defun supertag-view-walk-mouse-expand (event)
+  "Select and expand the row the mouse EVENT landed on."
+  (interactive "e")
+  (when-let* ((id (supertag-view-walk--row-at event)))
+    (setq supertag-view-walk--selection id)
+    (supertag-view-walk-expand)))
+
+(defun supertag-view-walk--button (label command)
+  "Insert a button named LABEL running COMMAND."
+  (insert-text-button label
+                      'face 'widget-button
+                      'follow-link t
+                      'action (lambda (&rest _) (call-interactively command)))
+  (insert " "))
+
+(defun supertag-view-walk--text-rows (rows)
+  "Insert ROWS as an indented outline, for a frame without images."
+  (dolist (row rows)
+    (pcase-let ((`(,depth ,id ,title ,band ,marker) row))
+      (let* ((guides (make-string (max 0 (1- depth)) ?│))
+             (head (if (> depth 0) (concat guides (or marker "├─") " ") ""))
+             (label (pcase band
+                      ('strong "STRONG")
+                      ('related "RELATED")
+                      ('exploratory "EXPLORATORY")
+                      (_ ""))))
+        (insert (propertize head 'face 'supertag-view-mute)
+                (propertize title 'face (if (equal id supertag-view-walk--selection)
+                                            'supertag-view-chip1
+                                          'supertag-view-entry)
+                            'node-id id 'supertag-entity-id id)
+                (if (string-empty-p label) "" (concat "  " label))
+                "\n")))))
+
+(defun supertag-view-walk-render ()
+  "Draw this buffer: masthead, actions, the trail, the keys."
+  (let* ((inhibit-read-only t)
+         (state supertag-view-walk--state)
+         (rows (and state (supertag-view-walk-rows state)))
+         (expanded (and state (length (seq-filter (lambda (id)
+                                                    (gethash id (plist-get state :expanded)))
+                                                  (mapcar #'cadr rows)))))
+         (status (plist-get state :status)))
+    (erase-buffer)
+    (insert (propertize "SUPERTAG / WALK" 'face 'supertag-view-chip1) "  "
+            (propertize (format "%d NOTES  %d EXPANDED" (length rows) (or expanded 0))
+                        'face 'supertag-view-chip3)
+            "\n\n")
+    (supertag-view-walk--button " NEW ROOT " #'supertag-view-walk-new-root)
+    (supertag-view-walk--button " EXPAND " #'supertag-view-walk-expand)
+    (supertag-view-walk--button " COLLAPSE " #'supertag-view-walk-collapse)
+    (supertag-view-walk--button " COPY ROUTE " #'supertag-view-walk-copy-route)
+    (insert "\n\n")
+    (if (and (display-graphic-p)
+             (require 'supertag-view-walk-svg nil t))
+        (let* ((walk (plist-put (copy-sequence state) :cursor supertag-view-walk--selection))
+               (pixels (window-body-width nil t))
+               (svg (supertag-view-walk-svg--data
+                     (supertag-view-walk-scene state)
+                     pixels (supertag-view-walk-svg--palette) walk))
+               (beg (point)))
+          (insert-image (create-image svg 'svg t :scale 1))
+          (insert "\n")
+          (add-text-properties beg (point) (list 'keymap supertag-view-walk-map)))
+      (if rows
+          (supertag-view-walk--text-rows rows)
+        (insert "No notes on the trail.")))
+    (when status
+      (insert "\n" (propertize status 'face 'supertag-view-mute)))
+    (insert "\n" (propertize
+                   "RET Open   e Expand   b Collapse   c Copy route   S New root   n/p Select   g Redraw   q Quit"
+                   'face 'supertag-view-mute))
+    (goto-char (point-min))))
+
+(define-derived-mode supertag-view-walk-mode special-mode "Walk"
+  "Major mode for a semantic trail.
+The image is the trail: the mouse selects a row and expands it, and the
+keys do the same without a pointer."
+  :group 'supertag-view-walk
+  (setq-local buffer-read-only t
+              truncate-lines t)
+  (when supertag-view-walk--state
+    (supertag-view-walk--redraw)))
+
+(define-key supertag-view-walk-mode-map (kbd "RET") #'supertag-view-walk-open-node)
+(define-key supertag-view-walk-mode-map (kbd "e") #'supertag-view-walk-expand)
+(define-key supertag-view-walk-mode-map (kbd "b") #'supertag-view-walk-collapse)
+(define-key supertag-view-walk-mode-map (kbd "c") #'supertag-view-walk-copy-route)
+(define-key supertag-view-walk-mode-map (kbd "S") #'supertag-view-walk-new-root)
+(define-key supertag-view-walk-mode-map (kbd "n") #'supertag-view-walk-next-node)
+(define-key supertag-view-walk-mode-map (kbd "p") #'supertag-view-walk-previous-node)
+(define-key supertag-view-walk-mode-map (kbd "g") #'supertag-view-walk-render)
+(define-key supertag-view-walk-mode-map (kbd "q") #'quit-window)
 
 (provide 'supertag-view-walk)
 ;;; supertag-view-walk.el ends here

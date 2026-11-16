@@ -25,6 +25,7 @@
 (require 'supertag-query)
 (require 'supertag-view-framework)
 (require 'supertag-view-walk)
+(declare-function supertag-view-walk-svg-element "supertag-view-walk-svg" (walk width-chars))
 
 (declare-function supertag-reference-materialize-at-point
                   "supertag-link"
@@ -769,11 +770,16 @@ Layout refreshes never resample notes or rerun queries."
                         (supertag-discovery--action " CARDS " #'supertag-view-walk-toggle)))
             (list :type :flex :direction :column :gap 0
                   :children
-                  (or (mapcar (lambda (row)
-                                (supertag-discovery--walk-row row width))
-                              rows)
-                      (list (supertag-discovery--text
-                             "No notes on the trail." 'supertag-view-mute))))
+                  (append
+                   (when-let* ((image (and (require 'supertag-view-walk-svg nil t)
+                                           (supertag-view-walk-svg-element
+                                            walk width))))
+                     (list image))
+                   (or (mapcar (lambda (row)
+                                 (supertag-discovery--walk-row row width))
+                               rows)
+                       (list (supertag-discovery--text
+                              "No notes on the trail." 'supertag-view-mute)))))
             (supertag-discovery--text
              "RET Open   e Expand   b Collapse   c Copy route   S New root   w Cards   q Quit"
              'supertag-view-mute))))))

@@ -176,5 +176,31 @@ sixth that the candidate cap drops."
         (should (eq :walk (plist-get state :mode)))
         (should (eq supertag-discovery--walk-state (plist-get state :walk)))))))
 
+(ert-deftest supertag-view-walk-svg-draws-the-scene ()
+  "The image has one box per node, one elbow per edge and a cursor stroke."
+  (skip-unless (require 'supertag-view-walk-svg nil t))
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (scene (supertag-view-walk-scene state))
+           (svg (supertag-view-walk-svg--data scene 400
+                                             (supertag-view-walk-svg--palette)
+                                             (plist-put (copy-sequence state) :cursor "n1"))))
+      (cl-labels ((count (needle)
+                    (let ((from 0) (n 0))
+                      (while (string-match (regexp-quote needle) svg from)
+                        (setq n (1+ n) from (match-end 0)))
+                      n)))
+        (let ((nodes (length (plist-get scene :rows)))
+              (edges (length (plist-get scene :edges))))
+          ;; One background box and one cursor stroke on top of the nodes.
+          (should (= (+ nodes 2) (count "<rect")))
+          (should (= (* 3 edges) (count "<line")))
+          (should (= nodes (count "<text")))
+          (should (string-match-p "Root note" svg))
+          (should (string-match-p "stroke-width=\"2\"" svg)))))
+    ;; No image element without a graphic frame, so the rows remain the view.
+    (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
+      (should-not (supertag-view-walk-svg-element state 80)))))
+
 (provide 'view-walk-test)
 ;;; view-walk-test.el ends here

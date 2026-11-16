@@ -29,6 +29,7 @@
 (require 'seq)
 (require 'supertag-core-store)
 (require 'supertag-node)
+(require 'supertag-semantic nil t)
 
 (declare-function supertag-semantic--ensure "supertag-semantic" ())
 (declare-function supertag-semantic--node "supertag-semantic" (id))
@@ -120,6 +121,25 @@ close, so a change in any of them must miss the cache."
         (and (boundp 'supertag-semantic-model) supertag-semantic-model)
         (plist-get state :revision)))
 
+(defun supertag-view-walk--cache-key-safe (id)
+  "Return ID's cache key, or nil when similarity is unavailable.
+The trail only keys a cache; it never needs identity when there is nothing
+to cache, so a missing module or a missing node just means no key."
+  (when (and (fboundp 'supertag-semantic--hash)
+             (fboundp 'supertag-semantic--node)
+             (boundp 'supertag-semantic-model))
+    (when-let* ((node (supertag-view-walk--node id)))
+      (ignore-errors
+        (list id
+              (supertag-semantic--hash node)
+              supertag-semantic-model)))))
+
+(defun supertag-view-walk--stale-p (id)
+  "Return non-nil when ID's stored vector no longer matches its text."
+  (and (boundp 'supertag-semantic--dirty)
+       (hash-table-p supertag-semantic--dirty)
+       (gethash id supertag-semantic--dirty)))
+
 (defun supertag-view-walk--excluded-p (node)
   "Return non-nil when NODE must not be offered as a neighbour."
   (or (and (not supertag-view-walk-include-archived)
@@ -132,10 +152,12 @@ close, so a change in any of them must miss the cache."
 
 (defun supertag-view-walk--bands (entries)
   "Return ENTRIES with a relative relation band each.
-The highest quarter is `strong', the lowest quarter `exploratory', the rest
-`related'.  A batch of one is `strong'."
+A quarter of the batch, rounded down and at least one, is `strong' at the
+top and `exploratory' at the bottom; the rest is `related'.  The bands say
+where a note sits in this batch, never how similar it is to anything, so a
+weak batch still has a `strong' note."
   (let* ((n (length entries))
-         (edge (max 1 (ceiling (/ n 4.0)))))
+         (edge (max 1 (floor (/ n 4.0)))))
     (cl-loop for entry in entries
              for index from 0
              collect (append entry
@@ -147,58 +169,73 @@ The highest quarter is `strong', the lowest quarter `exploratory', the rest
   "Return (ENTRIES . STATUS) for expanding ID in STATE.
 ENTRIES are (:id :score :band) plists, best first.  STATUS is a string when
 meaning is unavailable, else nil."
-  (let ((node (supertag-view-walk--node id)))
+  (let ((node (supertag-view-walk--node id))
+        (key (supertag-view-walk--cache-key-safe id)))
     (cond
      ((not (and (boundp 'supertag-semantic-enabled) supertag-semantic-enabled))
       (cons nil "Meaning search is off (supertag-semantic-enabled)."))
+
+     ;; A session reads the side-car on its first observation; a view that
+     ;; looked at the vectors before that never saw an index that exists.
      ((progn
-        ;; The side-car is read on the first observation of a session; a view
-        ;; that read the vectors before this never saw an index that exists.
         (ignore-errors (supertag-semantic--ensure))
         (not (and (hash-table-p supertag-semantic--vectors)
                   (> (hash-table-count supertag-semantic--vectors) 0))))
       (cons nil "No semantic index yet; run M-x supertag-semantic-rebuild."))
-     ((not node) (cons nil "This node is no longer in the Store."))
+
+     ((not node)
+      (cons nil "This node is no longer in the Store."))
+
+     ((and key (gethash key (plist-get state :cache)))
+      (cons (gethash key (plist-get state :cache)) nil))
+
      (t
-      (let* ((vectors supertag-semantic--vectors)
-             (entry (gethash id vectors)))
-        (cond
-         ((not entry) (cons nil "This node has no vector yet."))
-         ((not (equal (car entry) (supertag-semantic--hash node)))
-          (cons nil "This node's text changed; its vector is stale."))
-         (t
-          (let ((source (cdr entry))
-                (path (supertag-view-walk--path state id))
-                matches)
-            (maphash
-             (lambda (other other-entry)
-               (when (and (not (equal other id))
-                          (not (member other path)))
-                 (let ((other-node (supertag-view-walk--node other)))
-                   (when (and other-node
-                              (equal (car other-entry)
-                                     (supertag-semantic--hash other-node))
-                              (not (supertag-view-walk--excluded-p other-node)))
-                     (push (list :id other
-                                 :score (supertag-semantic--score source (cdr other-entry))
-                                 :node other-node)
-                           matches)))))
-             vectors)
-            (cons (supertag-view-walk--bands
-                   (supertag-view-walk--select
-                    (sort matches (lambda (a b)
-                                    (if (= (plist-get a :score) (plist-get b :score))
-                                        (string-lessp (plist-get a :id) (plist-get b :id))
-                                      (> (plist-get a :score) (plist-get b :score)))))))
-                  nil)))))))))
+      (supertag-view-walk--score-candidates state id node)))))
+
+(defun supertag-view-walk--score-candidates (state id node)
+  "Return (ENTRIES . STATUS) scoring STATE's index against NODE, reached by ID."
+  (let* ((vectors supertag-semantic--vectors)
+         (entry (gethash id vectors)))
+    (cond
+     ((not entry)
+      (cons nil "This node has no vector yet."))
+     ((not (equal (car entry) (supertag-semantic--hash node)))
+      (cons nil "This node's text changed; its vector is stale."))
+     (t
+      (let ((source (cdr entry))
+            (path (supertag-view-walk--path state id))
+            (known (plist-get state :nodes))
+            matches)
+        (maphash
+         (lambda (other other-entry)
+           (when (and (not (equal other id))
+                      (not (member other path))
+                      (not (gethash other known)))
+             (let ((other-node (supertag-view-walk--node other)))
+               (when (and other-node
+                          (not (supertag-view-walk--stale-p other))
+                          (not (supertag-view-walk--excluded-p other-node)))
+                 (push (list :id other
+                             :score (supertag-semantic--score source (cdr other-entry))
+                             :node other-node)
+                       matches)))))
+         vectors)
+        (let* ((sorted (sort matches
+                             (lambda (a b)
+                               (if (= (plist-get a :score) (plist-get b :score))
+                                   (string-lessp (plist-get a :id) (plist-get b :id))
+                                 (> (plist-get a :score) (plist-get b :score))))))
+               (selected (supertag-view-walk--select sorted)))
+          (cons (supertag-view-walk--bands selected) nil)))))))
 
 (defun supertag-view-walk--select (sorted)
-  "Return at most `supertag-view-walk-candidates' of SORTED, respecting tags."
+  "Return at most `supertag-view-walk-candidates' of SORTED, respecting tags.
+Untagged notes share one bucket, so a cluster of them cannot fill the batch."
   (let ((per-tag (make-hash-table :test 'equal))
         (selected nil))
     (while (and sorted (< (length selected) supertag-view-walk-candidates))
       (let* ((entry (car sorted))
-             (tags (plist-get (plist-get entry :node) :tags))
+             (tags (or (plist-get (plist-get entry :node) :tags) '("")))
              (room (cl-every (lambda (tag)
                                (< (gethash tag per-tag 0)
                                   supertag-view-walk-per-tag))
@@ -214,40 +251,45 @@ meaning is unavailable, else nil."
 
 (defun supertag-view-walk-expand-in (state id)
   "Return STATE with ID expanded, and store the result in its cache.
-A card already expanded from the same key keeps its candidates; a new
-expansion replaces the previous ones except those on the current path."
+A card already expanded from the same key keeps its candidates.  An
+expansion that cannot answer reports why and changes nothing, so a branch
+someone already walked is never wiped by a failed retry."
   (let* ((node (supertag-view-walk--node id))
-         (key (and node (supertag-view-walk--cache-key state id node)))
-         (cached (and key (gethash key (plist-get state :cache)))))
-    (if (and cached (gethash id (plist-get state :expanded)))
-        state
-      (let* ((result (supertag-view-walk--neighbours state id))
-             (entries (car result))
-             (status (cdr result))
-             (kept (seq-filter (lambda (child) (member child (supertag-view-walk--path state id)))
-                               (gethash id (plist-get state :edges))))
-             (nodes (plist-get state :nodes))
-             (edges (plist-get state :edges))
-             (expanded (plist-get state :expanded))
-             (new-children (append kept (mapcar (lambda (e) (plist-get e :id)) entries))))
-        (puthash id (plist-put (copy-sequence (gethash id nodes)) :error status)
-                 nodes)
-        (dolist (entry entries)
-          (puthash (plist-get entry :id)
-                   (list :id (plist-get entry :id)
-                         :depth (1+ (or (plist-get (gethash id nodes) :depth) 0))
-                         :band (plist-get entry :band)
-                         :score (plist-get entry :score)
-                         :parent id)
-                   nodes))
-        (if new-children
-            (puthash id new-children edges)
-          (remhash id edges))
-        (if entries
-            (puthash id t expanded)
-          (remhash id expanded))
-        (when key (puthash key entries (plist-get state :cache)))
-        (plist-put (plist-put state :status status) :nodes nodes)))))
+         (key (and node (supertag-view-walk--cache-key-safe id)))
+         (cached (and key (gethash key (plist-get state :cache))))
+         (result (if (and cached (gethash id (plist-get state :expanded)))
+                     (cons cached nil)
+                   (supertag-view-walk--neighbours state id)))
+         (entries (car result))
+         (status (cdr result)))
+    (if (and (null entries) status)
+        (plist-put (copy-sequence state) :status status)
+      (supertag-view-walk--apply-expansion state id entries status key))))
+
+(defun supertag-view-walk--apply-expansion (state id entries status key)
+  "Return STATE with ID's children replaced by ENTRIES, caching them under KEY.
+The old children are dropped rather than appended: expanding again asks a
+new question, and a trail that keeps both answers grows without a bound."
+  (let ((nodes (plist-get state :nodes))
+        (edges (plist-get state :edges))
+        (expanded (plist-get state :expanded))
+        (depth (1+ (or (plist-get (gethash id (plist-get state :nodes)) :depth) 0))))
+    (puthash id (plist-put (copy-sequence (gethash id nodes)) :error status) nodes)
+    (dolist (entry entries)
+      (puthash (plist-get entry :id)
+               (list :id (plist-get entry :id)
+                     :depth depth
+                     :band (plist-get entry :band)
+                     :score (plist-get entry :score)
+                     :parent id)
+               nodes))
+    (if entries
+        (progn (puthash id (mapcar (lambda (entry) (plist-get entry :id)) entries) edges)
+               (puthash id t expanded))
+      (remhash id edges)
+      (remhash id expanded))
+    (when key (puthash key entries (plist-get state :cache)))
+    (plist-put (plist-put state :status status) :nodes nodes)))
 
 (defun supertag-view-walk-collapse-in (state id)
   "Return STATE with ID's branch hidden but remembered."
@@ -288,12 +330,15 @@ frame: the text renderer, the SVG renderer and the tests read these numbers."
                       (max 1 (length rows))))))
 
 (defun supertag-view-walk--pre-order (state)
-  "Return the visible ids of STATE in pre-order."
-  (let (ids)
+  "Return the visible ids of STATE in pre-order, each exactly once."
+  (let ((ids nil)
+        (seen (make-hash-table :test 'equal)))
     (cl-labels ((walk (id)
-                  (push id ids)
-                  (dolist (child (supertag-view-walk--children state id))
-                    (walk child))))
+                  (unless (gethash id seen)
+                    (puthash id t seen)
+                    (push id ids)
+                    (dolist (child (supertag-view-walk--children state id))
+                      (walk child)))))
       (when (plist-get state :root)
         (walk (plist-get state :root))))
     (nreverse ids)))

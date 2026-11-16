@@ -57,6 +57,8 @@
                      supertag-view-walk-svg--background-face :background "#1f1f1f")
         :border (supertag-view-walk-svg--color
                  supertag-view-walk-svg--border-face :foreground "#4a4a4a")
+        :surface (supertag-view-walk-svg--color
+                  'supertag-view-surface :background "#262626")
         :title (supertag-view-walk-svg--color
                 supertag-view-walk-svg--title-face :foreground "#e6e6e6")
         :mute (supertag-view-walk-svg--color
@@ -76,19 +78,13 @@
 Pixel width comes from the frame when there is one; without a frame it falls
 back to 0.6 of the font size per character, which is close for Latin and for
 CJK (two cells) alike."
-  (let* ((unit (or (ignore-errors (string-pixel-width "x"))
-                   (* 0.6 supertag-view-walk-svg-font-size)))
-         (width (or (ignore-errors (string-pixel-width text))
-                    (* (string-width text) unit))))
-    (if (<= width max-pixels)
+  (let* ((unit (* 0.6 supertag-view-walk-svg-font-size))
+         (cells (max 1 (floor (/ max-pixels unit))))
+         (width (string-width text)))
+    (if (<= width cells)
         text
-      (let ((i (length text)))
-        (while (and (> i 1)
-                    (> (or (ignore-errors (string-pixel-width (substring text 0 i)))
-                           (* i unit))
-                       max-pixels))
-          (cl-decf i))
-        (concat (substring text 0 (max 1 i)) "…")))))
+      (concat (truncate-string-to-width text (max 1 (1- cells)) nil nil)
+              "…"))))
 
 (defun supertag-view-walk-svg--data (scene width palette &optional cursor-id-holder)
   "Return SCENE's SVG document as a string, sized WIDTH pixels wide.
@@ -98,20 +94,25 @@ Every visible node takes one row, so the image and the text rows line up
 one for one."
   (let* ((rows (plist-get scene :rows))
          (edges (plist-get scene :edges))
-         (columns (max 1 (car (plist-get scene :size))))
          (depth-count (max 1 (1+ (apply #'max 0 (mapcar (lambda (row) (plist-get row :depth)) rows)))))
          (row-height supertag-view-walk-svg-height)
          (column-width (max 1 (/ width depth-count)))
-         (cell (max 1 (/ width columns)))
          (height (+ 2 (max row-height (* row-height (length rows)))))
          (svg (svg-create width height)))
     (svg-rectangle svg 0 0 width height
                    :fill (plist-get palette :background))
     (dolist (edge edges)
-      (let ((y1 (+ (* row-height (plist-get edge :y1)) (/ row-height 2)))
-            (y2 (+ (* row-height (plist-get edge :y2)) (/ row-height 2)))
-            (x1 (* cell (plist-get edge :x1)))
-            (x2 (* cell (plist-get edge :x2))))
+      (let* ((depth-of (lambda (node-id)
+                         (or (plist-get (seq-find (lambda (row)
+                                                    (equal (plist-get row :id) node-id))
+                                                  rows)
+                                        :depth)
+                             0)))
+             (y1 (+ (* row-height (plist-get edge :y1)) (/ row-height 2)))
+             (y2 (+ (* row-height (plist-get edge :y2)) (/ row-height 2)))
+             ;; Start at the parent box's right edge, end at the child's left.
+             (x1 (- (* column-width (1+ (funcall depth-of (plist-get edge :from)))) 22))
+             (x2 (+ (* column-width (funcall depth-of (plist-get edge :to))) 2)))
         (svg-line svg x1 y1 (/ (+ x1 x2) 2) y1
                   :stroke (plist-get palette :border) :stroke-width 1)
         (svg-line svg (/ (+ x1 x2) 2) y1 (/ (+ x1 x2) 2) y2
@@ -121,13 +122,15 @@ one for one."
     (dolist (row rows)
       (let* ((y (* row-height (plist-get row :y)))
              (x (+ (* column-width (plist-get row :depth)) 2))
-             (w (- column-width 6))
+             (w (- column-width 26))
              (text (or (plist-get (supertag-view-walk--node (plist-get row :id)) :title)
                        (plist-get row :id))))
         (svg-rectangle svg x (+ y 2) w (- row-height 4) :rx 3
-                       :fill (plist-get palette :background)
-                       :stroke (supertag-view-walk-svg--band-color
-                                (plist-get row :band) palette))
+                       :fill (plist-get palette :surface))
+        ;; The band is an area, not an outline: a bar on the box's left edge.
+        (svg-rectangle svg x (+ y 2) 3 (- row-height 4)
+                       :fill (supertag-view-walk-svg--band-color
+                              (plist-get row :band) palette))
         (svg-text svg (supertag-view-walk-svg--fit text (- w 12))
                   :x (+ x 6) :y (+ y (/ row-height 2) 4)
                   :font-family (or (ignore-errors
@@ -155,10 +158,15 @@ one for one."
                                   supertag-view-walk-svg-font-size
                                   (supertag-view-walk-svg--palette)
                                   (plist-get state :cursor)
-                                  (mapcar (lambda (row) (list (plist-get row :id)
-                                                              (plist-get row :band)
-                                                              (plist-get row :x)
-                                                              (plist-get row :y)))
+                                  (face-attribute 'default :family nil t)
+                                  (mapcar (lambda (row)
+                                            (list (plist-get row :id)
+                                                  (plist-get row :band)
+                                                  (plist-get row :x)
+                                                  (plist-get row :y)
+                                                  (plist-get (supertag-view-walk--node
+                                                              (plist-get row :id))
+                                                             :title)))
                                           (plist-get (supertag-view-walk-scene state) :rows)))))))
     (make-directory dir t)
     (expand-file-name (format "%s.svg" key) dir)))
@@ -174,10 +182,14 @@ Nil when the frame cannot show an image, so the caller keeps its rows."
            (width (max 1 (* width-chars (frame-char-width))))
            (file (supertag-view-walk-svg--cache-file walk width)))
       (unless (file-readable-p file)
-        (with-temp-file file
-          (insert (supertag-view-walk-svg--data scene width
-                                                (supertag-view-walk-svg--palette)
-                                                walk))))
+        (let ((coding-system-for-write 'utf-8-unix))
+          (with-temp-file file
+            (insert (supertag-view-walk-svg--data scene width
+                                                  (supertag-view-walk-svg--palette)
+                                                  walk))))
+        ;; One scene on screen means one file on disk.
+        (dolist (old (directory-files (file-name-directory file) t "\\.svg\\'"))
+          (unless (equal old file) (ignore-errors (delete-file old)))))
       (list :type :image :file file :rows (max 1 (length rows))
             :alt (make-string width-chars ?\s)))))
 

@@ -68,7 +68,10 @@ sixth that the candidate cap drops."
                  ((symbol-function 'supertag-semantic--hash)
                   (lambda (node) (plist-get node :title)))
                  ((symbol-function 'supertag-node-archived-p)
-                  (lambda (node) (plist-get node :archived))))
+                  (lambda (node) (plist-get node :archived)))
+                 ;; The real one observes the context and would reload (and so
+                 ;; clear) the vectors this harness binds.
+                 ((symbol-function 'supertag-semantic--ensure) #'ignore))
          (let ((supertag-semantic--vectors vectors)
                (supertag-semantic-enabled t)
                (supertag-semantic-model "stub"))
@@ -85,7 +88,7 @@ sixth that the candidate cap drops."
       (should-not (memq "archived" children))
       (should-not (memq "empty" children))
       (should-not (memq "n6" children))
-      (should (equal '(strong strong related exploratory exploratory)
+      (should (equal '(strong related related related exploratory)
                      (mapcar (lambda (id)
                                (plist-get (supertag-view-walk--entry state id) :band))
                              children))))))
@@ -192,8 +195,9 @@ sixth that the candidate cap drops."
                       n)))
         (let ((nodes (length (plist-get scene :rows)))
               (edges (length (plist-get scene :edges))))
-          ;; One background box and one cursor stroke on top of the nodes.
-          (should (= (+ nodes 2) (count "<rect")))
+          ;; One background, a surface and a band bar for every node, one
+          ;; cursor stroke.
+          (should (= (+ (* 2 nodes) 2) (count "<rect")))
           (should (= (* 3 edges) (count "<line")))
           (should (= nodes (count "<text")))
           (should (string-match-p "Root note" svg))
@@ -226,6 +230,47 @@ exists on disk, on every restart."
           (should (= 1 asked))
           (should-not (plist-get state :status))
           (should (equal '("n1" "n2") (gethash "root" (plist-get state :edges)))))))))
+
+(ert-deftest supertag-view-walk-never-offers-a-note-already-on-the-trail ()
+  "A note already somewhere on the trail is not offered again.
+Without this a note can gain a second parent, the trail gains a cycle, and
+the pre-order recursion never terminates."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (state (supertag-view-walk-expand-in state "n1"))
+           (order (supertag-view-walk--pre-order state)))
+      ;; root scores highest of all for n1, and is refused.
+      (should-not (member "root" (gethash "n1" (plist-get state :edges))))
+      (should (= (length order) (length (delete-dups (copy-sequence order)))))
+      (should (member "n1" order)))))
+
+(ert-deftest supertag-view-walk-a-failed-expansion-keeps-the-branch ()
+  "A stale vector reports why and leaves the rows that are already there."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (before (gethash "root" (plist-get state :edges))))
+      ;; The root's text changed after it was embedded.
+      (puthash "root" (cons "old text" (cdr (gethash "root" supertag-semantic--vectors)))
+               supertag-semantic--vectors)
+      (clrhash (plist-get state :cache))
+      (let ((after (supertag-view-walk-expand-in state "root")))
+        (should (string-match-p "stale" (plist-get after :status)))
+        (should (equal before (gethash "root" (plist-get after :edges))))))))
+
+(ert-deftest supertag-view-walk-cached-expansion-does-not-rescore ()
+  "Collapsing and expanding again reuses the batch instead of rescanning."
+  (supertag-view-walk-test--vault
+    (let ((calls 0)
+          (state (supertag-view-walk-state "root")))
+      (cl-letf* ((real (symbol-function 'supertag-semantic--score))
+                 ((symbol-function 'supertag-semantic--score)
+                  (lambda (a b) (cl-incf calls) (funcall real a b))))
+        (setq state (supertag-view-walk-expand-in state "root"))
+        (let ((first calls)
+              (collapsed (supertag-view-walk-collapse-in state "root")))
+          (setq state (supertag-view-walk-expand-in collapsed "root"))
+          (should (= first calls))
+          (should (> first 0)))))))
 
 (provide 'view-walk-test)
 ;;; view-walk-test.el ends here

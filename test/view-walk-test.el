@@ -202,5 +202,30 @@ sixth that the candidate cap drops."
     (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
       (should-not (supertag-view-walk-svg-element state 80)))))
 
+(ert-deftest supertag-view-walk-loads-the-index-on-first-use ()
+  "A session that has not observed the context still expands.
+The side-car is read on the first observation; a walk that read the
+vectors before that answered `No semantic index yet' for an index that
+exists on disk, on every restart."
+  (supertag-view-walk-test--vault
+    (let ((supertag-semantic--vectors nil)
+          (asked 0))
+      (cl-letf (((symbol-function 'supertag-semantic--ensure)
+                 (lambda ()
+                   (cl-incf asked)
+                   (setq supertag-semantic--vectors
+                         (let ((vectors (make-hash-table :test 'equal)))
+                           (dolist (spec '(("root" . 1.0) ("n1" . 0.95) ("n2" . 0.9)))
+                             (puthash (car spec)
+                                      (cons (plist-get (gethash (car spec) (plist-get store :nodes))
+                                                       :title)
+                                            (supertag-view-walk-test--vector (cdr spec)))
+                                      vectors))
+                           vectors)))))
+        (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
+          (should (= 1 asked))
+          (should-not (plist-get state :status))
+          (should (equal '("n1" "n2") (gethash "root" (plist-get state :edges)))))))))
+
 (provide 'view-walk-test)
 ;;; view-walk-test.el ends here

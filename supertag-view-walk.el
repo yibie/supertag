@@ -30,6 +30,7 @@
 (require 'supertag-core-store)
 (require 'supertag-node)
 
+(declare-function supertag-semantic--ensure "supertag-semantic" ())
 (declare-function supertag-semantic--node "supertag-semantic" (id))
 (declare-function supertag-semantic--hash "supertag-semantic" (node))
 (declare-function supertag-semantic--score "supertag-semantic" (a b))
@@ -146,16 +147,21 @@ The highest quarter is `strong', the lowest quarter `exploratory', the rest
   "Return (ENTRIES . STATUS) for expanding ID in STATE.
 ENTRIES are (:id :score :band) plists, best first.  STATUS is a string when
 meaning is unavailable, else nil."
-  (let ((node (supertag-view-walk--node id))
-        (vectors supertag-semantic--vectors))
+  (let ((node (supertag-view-walk--node id)))
     (cond
      ((not (and (boundp 'supertag-semantic-enabled) supertag-semantic-enabled))
       (cons nil "Meaning search is off (supertag-semantic-enabled)."))
-     ((not (and (hash-table-p vectors) (> (hash-table-count vectors) 0)))
+     ((progn
+        ;; The side-car is read on the first observation of a session; a view
+        ;; that read the vectors before this never saw an index that exists.
+        (ignore-errors (supertag-semantic--ensure))
+        (not (and (hash-table-p supertag-semantic--vectors)
+                  (> (hash-table-count supertag-semantic--vectors) 0))))
       (cons nil "No semantic index yet; run M-x supertag-semantic-rebuild."))
      ((not node) (cons nil "This node is no longer in the Store."))
      (t
-      (let* ((entry (gethash id vectors)))
+      (let* ((vectors supertag-semantic--vectors)
+             (entry (gethash id vectors)))
         (cond
          ((not entry) (cons nil "This node has no vector yet."))
          ((not (equal (car entry) (supertag-semantic--hash node)))

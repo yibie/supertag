@@ -71,6 +71,25 @@
     ('related (plist-get palette :mute))
     (_ (plist-get palette :border))))
 
+(defun supertag-view-walk-svg--fit (text max-pixels)
+  "Return TEXT shortened to MAX-PIXELS, with an ellipsis when it had to be.
+Pixel width comes from the frame when there is one; without a frame it falls
+back to 0.6 of the font size per character, which is close for Latin and for
+CJK (two cells) alike."
+  (let* ((unit (or (ignore-errors (string-pixel-width "x"))
+                   (* 0.6 supertag-view-walk-svg-font-size)))
+         (width (or (ignore-errors (string-pixel-width text))
+                    (* (string-width text) unit))))
+    (if (<= width max-pixels)
+        text
+      (let ((i (length text)))
+        (while (and (> i 1)
+                    (> (or (ignore-errors (string-pixel-width (substring text 0 i)))
+                           (* i unit))
+                       max-pixels))
+          (cl-decf i))
+        (concat (substring text 0 (max 1 i)) "…")))))
+
 (defun supertag-view-walk-svg--data (scene width palette &optional cursor-id-holder)
   "Return SCENE's SVG document as a string, sized WIDTH pixels wide.
 SCENE is the geometry `supertag-view-walk-scene' returns; PALETTE supplies
@@ -80,10 +99,13 @@ one for one."
   (let* ((rows (plist-get scene :rows))
          (edges (plist-get scene :edges))
          (columns (max 1 (car (plist-get scene :size))))
+         (depth-count (max 1 (1+ (apply #'max 0 (mapcar (lambda (row) (plist-get row :depth)) rows)))))
          (row-height supertag-view-walk-svg-height)
+         (column-width (max 1 (/ width depth-count)))
          (cell (max 1 (/ width columns)))
-         (svg (svg-create width (max row-height (* row-height (length rows))))))
-    (svg-rectangle svg 0 0 width (* row-height (max 1 (length rows)))
+         (height (+ 2 (max row-height (* row-height (length rows)))))
+         (svg (svg-create width height)))
+    (svg-rectangle svg 0 0 width height
                    :fill (plist-get palette :background))
     (dolist (edge edges)
       (let ((y1 (+ (* row-height (plist-get edge :y1)) (/ row-height 2)))
@@ -98,15 +120,15 @@ one for one."
                   :stroke (plist-get palette :border) :stroke-width 1)))
     (dolist (row rows)
       (let* ((y (* row-height (plist-get row :y)))
-             (x (+ (* cell (plist-get row :x)) 2))
-             (w (- (* cell 10) 4))
+             (x (+ (* column-width (plist-get row :depth)) 2))
+             (w (- column-width 6))
              (text (or (plist-get (supertag-view-walk--node (plist-get row :id)) :title)
                        (plist-get row :id))))
         (svg-rectangle svg x (+ y 2) w (- row-height 4) :rx 3
                        :fill (plist-get palette :background)
                        :stroke (supertag-view-walk-svg--band-color
                                 (plist-get row :band) palette))
-        (svg-text svg (truncate-string-to-width text 40 nil nil "…")
+        (svg-text svg (supertag-view-walk-svg--fit text (- w 12))
                   :x (+ x 6) :y (+ y (/ row-height 2) 4)
                   :font-family (or (ignore-errors
                                      (face-attribute 'default :family nil t))

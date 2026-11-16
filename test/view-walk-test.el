@@ -185,9 +185,10 @@ sixth that the candidate cap drops."
   (supertag-view-walk-test--vault
     (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
            (scene (supertag-view-walk-scene state))
-           (svg (supertag-view-walk-svg--data scene 400
-                                             (supertag-view-walk-svg--palette)
-                                             (plist-put (copy-sequence state) :cursor "n1"))))
+           (svg (cl-letf (((symbol-function 'frame-char-width) (lambda (&optional _) 8)))
+                  (supertag-view-walk-svg--data scene 400
+                                                (supertag-view-walk-svg--palette)
+                                                (plist-put (copy-sequence state) :cursor "n1")))))
       (cl-labels ((count (needle)
                     (let ((from 0) (n 0))
                       (while (string-match (regexp-quote needle) svg from)
@@ -195,13 +196,13 @@ sixth that the candidate cap drops."
                       n)))
         (let ((nodes (length (plist-get scene :rows)))
               (edges (length (plist-get scene :edges))))
-          ;; One background, a surface and a band bar for every node, one
-          ;; cursor stroke.
-          (should (= (+ (* 2 nodes) 2) (count "<rect")))
-          (should (= (* 3 edges) (count "<line")))
+          ;; One background, a band bar for every row, and for the selected
+          ;; row a tint plus an accent bar.
+          (should (= (+ nodes 3) (count "<rect")))
+          (should (= (* 2 edges) (count "<line")))
+          ;; One title per row; no band label at this width.
           (should (= nodes (count "<text")))
-          (should (string-match-p "Root note" svg))
-          (should (string-match-p "stroke-width=\"2\"" svg)))))
+          (should (string-match-p "Root note" svg)))))
     ;; No image element without a graphic frame, so the rows remain the view.
     (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
       (should-not (supertag-view-walk-svg-element state 80)))))

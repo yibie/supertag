@@ -29,8 +29,20 @@
   :group 'supertag-view-walk)
 
 (defcustom supertag-view-walk-svg-height 20
-  "Pixel height of one node row in the image."
+  "Pixel height of one node row in the image when no frame sets one.
+With a frame, the height follows its line height so the image slices sit on
+the same rhythm as the text."
   :type 'natnum :group 'supertag-view-walk-svg)
+
+(defcustom supertag-view-walk-svg-box-width 260
+  "Pixel width of one node box; the column may be wider."
+  :type 'natnum :group 'supertag-view-walk-svg)
+
+(defun supertag-view-walk-svg--row-height ()
+  "Return the row height this frame draws at."
+  (let ((height (and (display-graphic-p) (frame-char-height))))
+    (if (and (integerp height) (> height 0)) height
+      supertag-view-walk-svg-height)))
 
 (defcustom supertag-view-walk-svg-font-size 12
   "Font size in pixels for the titles drawn in the image."
@@ -72,8 +84,11 @@ the image use."
   (list
    :background (or (supertag-view-walk-svg--role 'supertag-view-panel :background)
                    (supertag-view-walk-svg--face 'default :background "#1f1f1f"))
-   :surface (or (supertag-view-walk-svg--role 'supertag-view-panel :background)
-                (supertag-view-walk-svg--face 'default :background "#1f1f1f"))
+   ;; The selected row's tint: the theme's own selection colour when it has
+   ;; one, so the row reads as chosen rather than as another band.
+   :surface (or (supertag-view-walk-svg--face 'region :background "#d8d8d8")
+                (supertag-view-walk-svg--role 'supertag-view-chip3 :background))
+   :selected-text (supertag-view-walk-svg--face 'default :foreground "#e6e6e6")
    :border (or (supertag-view-walk-svg--role 'supertag-view-rule :foreground)
                (supertag-view-walk-svg--face 'default :foreground "#8a8a8a"))
    :title (supertag-view-walk-svg--face 'default :foreground "#e6e6e6")
@@ -93,12 +108,12 @@ and falls back to the palette's rule colour."
                   (plist-get palette :mute)))
     (_ (plist-get palette :border))))
 
-(defun supertag-view-walk-svg--fit (text max-pixels)
+(defun supertag-view-walk-svg--fit (text max-pixels &optional font-size)
   "Return TEXT shortened to MAX-PIXELS, with an ellipsis when it had to be.
 Pixel width comes from the frame when there is one; without a frame it falls
 back to 0.6 of the font size per character, which is close for Latin and for
 CJK (two cells) alike."
-  (let* ((unit (* 0.6 supertag-view-walk-svg-font-size))
+  (let* ((unit (* 0.6 (or font-size supertag-view-walk-svg-font-size)))
          (cells (max 1 (floor (/ max-pixels unit))))
          (width (string-width text)))
     (if (<= width cells)
@@ -107,66 +122,75 @@ CJK (two cells) alike."
               "…"))))
 
 (defun supertag-view-walk-svg--data (scene width palette &optional cursor-id-holder)
-  "Return SCENE's SVG document as a string, sized WIDTH pixels wide.
-SCENE is the geometry `supertag-view-walk-scene' returns; PALETTE supplies
-the colors, and CURSOR-ID-HOLDER's `:cursor' names the selected node.
-Every visible node takes one row, so the image and the text rows line up
-one for one."
+  "Return SCENE's SVG document as a string for a WIDTH-pixel slot.
+The trail is drawn as an indented outline, not as boxes: one row per node,
+a band bar in the band's colour, the title at the row's own size, and the
+band named at the right edge when there is room.  A parent's guide drops
+from its indent to its children, so depth reads at a glance.  PALETTE is
+`supertag-view-walk-svg--palette'; CURSOR-ID-HOLDER's `:cursor' names the
+selected node, which gets a tint and an accent bar."
   (let* ((rows (plist-get scene :rows))
          (edges (plist-get scene :edges))
-         (depth-count (max 1 (1+ (apply #'max 0 (mapcar (lambda (row) (plist-get row :depth)) rows)))))
-         (row-height supertag-view-walk-svg-height)
-         (column-width (max 1 (/ width depth-count)))
-         (height (+ 2 (max row-height (* row-height (length rows)))))
-         (svg (svg-create width height)))
-    (svg-rectangle svg 0 0 width height
-                   :fill (plist-get palette :background))
+         (row-height (supertag-view-walk-svg--row-height))
+         (font-size (max 9 (- row-height 4)))
+         (indent-step 20)
+         (height (max row-height (* row-height (max 1 (length rows)))))
+         (image-width (max 1 width))
+         (label-room (>= (floor (/ image-width (max 1 (frame-char-width)))) 100))
+         (label-width 84)
+         (cursor-id (plist-get cursor-id-holder :cursor))
+         (font-family (or (ignore-errors (face-attribute 'default :family nil t))
+                          "monospace"))
+         (family (concat font-family ", PingFang SC, Hiragino Sans GB, "
+                         "Noto Sans CJK SC, Microsoft YaHei, sans-serif"))
+         (svg (svg-create image-width height)))
+    (svg-rectangle svg 0 0 image-width height :fill (plist-get palette :background))
+    ;; Guides first, so rows sit on top of them.
     (dolist (edge edges)
-      (let* ((depth-of (lambda (node-id)
-                         (or (plist-get (seq-find (lambda (row)
-                                                    (equal (plist-get row :id) node-id))
-                                                  rows)
-                                        :depth)
-                             0)))
-             (y1 (+ (* row-height (plist-get edge :y1)) (/ row-height 2)))
-             (y2 (+ (* row-height (plist-get edge :y2)) (/ row-height 2)))
-             ;; Start at the parent box's right edge, end at the child's left.
-             (x1 (- (* column-width (1+ (funcall depth-of (plist-get edge :from)))) 22))
-             (x2 (+ (* column-width (funcall depth-of (plist-get edge :to))) 2)))
-        (svg-line svg x1 y1 (/ (+ x1 x2) 2) y1
-                  :stroke (plist-get palette :border) :stroke-width 1)
-        (svg-line svg (/ (+ x1 x2) 2) y1 (/ (+ x1 x2) 2) y2
-                  :stroke (plist-get palette :border) :stroke-width 1)
-        (svg-line svg (/ (+ x1 x2) 2) y2 x2 y2
-                  :stroke (plist-get palette :border) :stroke-width 1)))
+      (let* ((from (plist-get edge :from))
+             (to (plist-get edge :to))
+             (parent (seq-find (lambda (row) (equal (plist-get row :id) from)) rows))
+             (child (seq-find (lambda (row) (equal (plist-get row :id) to)) rows))
+             (x (+ 6 (* indent-step (plist-get parent :depth))))
+             (y1 (+ (* row-height (plist-get parent :y)) row-height))
+             (y2 (+ (* row-height (plist-get child :y)) (/ row-height 2))))
+        (when (and parent child)
+          (svg-line svg (+ x 14) y2 (+ x 18) y2
+                    :stroke (plist-get palette :border) :stroke-width 1)
+          (svg-line svg x y1 x (1- y2)
+                    :stroke (plist-get palette :border) :stroke-width 1))))
     (dolist (row rows)
-      (let* ((y (* row-height (plist-get row :y)))
-             (x (+ (* column-width (plist-get row :depth)) 2))
-             (w (- column-width 26))
+      (let* ((depth (plist-get row :depth))
+             (y (* row-height (plist-get row :y)))
+             (x (+ 6 (* indent-step depth)))
              (text (or (plist-get (supertag-view-walk--node (plist-get row :id)) :title)
-                       (plist-get row :id))))
-        (svg-rectangle svg x (+ y 2) w (- row-height 4) :rx 3
-                       :fill (plist-get palette :surface))
-        ;; The band is an area, not an outline: a bar on the box's left edge.
-        (svg-rectangle svg x (+ y 2) 3 (- row-height 4)
+                       (plist-get row :id)))
+             (selected (and cursor-id (equal cursor-id (plist-get row :id))))
+             (band (pcase (plist-get row :band)
+                     ('strong "STRONG")
+                     ('related "RELATED")
+                     ('exploratory "EXPLORATORY")
+                     (_ "")))
+             (title-room (- image-width x (if label-room (+ label-width 16) 12))))
+        (when selected
+          (svg-rectangle svg 0 y image-width row-height
+                         :fill (plist-get palette :surface)))
+        ;; The band is an area: a bar at the row's left edge.
+        (svg-rectangle svg x (+ y 3) 4 (- row-height 6)
                        :fill (supertag-view-walk-svg--band-color
                               (plist-get row :band) palette))
-        (svg-text svg (supertag-view-walk-svg--fit text (- w 12))
-                  :x (+ x 6) :y (+ y (/ row-height 2) 4)
-                  :font-family (or (ignore-errors
-                                     (face-attribute 'default :family nil t))
-                                   "monospace")
-                  :font-size supertag-view-walk-svg-font-size
-                  :fill (plist-get palette :title))))
-    ;; The cursor is a stroke around the selected row.
-    (when-let* ((cursor-id (plist-get cursor-id-holder :cursor))
-                (cursor (seq-find (lambda (row) (equal (plist-get row :id) cursor-id))
-                                  rows)))
-      (let ((y (* row-height (plist-get cursor :y))))
-        (svg-rectangle svg 0 y width row-height
-                       :fill "none"
-                       :stroke (plist-get palette :cursor)
-                       :stroke-width 2)))
+        (when selected
+          (svg-rectangle svg 0 y 3 row-height :fill (plist-get palette :cursor)))
+        (svg-text svg (supertag-view-walk-svg--fit text (max 20 title-room) font-size)
+                  :x (+ x 12) :y (+ y (/ row-height 2) (/ font-size 2.6))
+                  :font-family family :font-size font-size
+                  :fill (plist-get palette :title))
+        (when (and label-room (not (string-empty-p band)))
+          (svg-text svg band
+                    :x (- image-width 10) :y (+ y (/ row-height 2) (/ font-size 2.6))
+                    :text-anchor "end"
+                    :font-family family :font-size (max 8 (- font-size 1))
+                    :fill (plist-get palette :title)))))
     (with-temp-buffer (svg-print svg) (buffer-string))))
 
 (defun supertag-view-walk-svg--cache-file (state width)
@@ -199,6 +223,9 @@ Nil when the frame cannot show an image, so the caller keeps its rows."
              (plist-get walk :root))
     (let* ((scene (supertag-view-walk-scene walk))
            (rows (plist-get scene :rows))
+           ;; Exactly the slot TextUI will give the image: one cell per row
+           ;; and one cell per column, so nothing is scaled and the text is
+           ;; drawn at its own size.
            (width (max 1 (* width-chars (frame-char-width))))
            (file (supertag-view-walk-svg--cache-file walk width)))
       (unless (file-readable-p file)

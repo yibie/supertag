@@ -1,0 +1,171 @@
+;;; view-walk-test.el --- The semantic trail's state, filters and geometry -*- lexical-binding: t; -*-
+
+;; A walk is one state and two renderings of it.  Everything here is the state
+;; and the geometry: no buffer, no frame, no image.  The text and SVG
+;; renderers read these numbers, so what this file asserts is what they draw.
+
+(require 'ert)
+(require 'cl-lib)
+(when load-file-name
+  (add-to-list 'load-path (expand-file-name ".." (file-name-directory load-file-name))))
+(require 'supertag-core-store)
+(require 'supertag-view-walk)
+
+;; The similarity module is optional; the walk only needs these bindings.
+(defvar supertag-semantic--vectors nil)
+(defvar supertag-semantic-enabled nil)
+(defvar supertag-semantic-model nil)
+
+(defun supertag-view-walk-test--vector (score)
+  "Return a one-byte int8 vector whose value is SCORE."
+  (let ((bytes (string-make-unibyte (make-string 4 128))))
+    (aset bytes 0 (+ 128 (round (* 100 score))))
+    bytes))
+
+(defun supertag-view-walk-test--node (store id title tags &optional content)
+  "Put ID with TITLE, TAGS and CONTENT into STORE's :nodes."
+  (puthash id (list :id id :title title :tags tags :content (or content "body"))
+           (plist-get store :nodes))
+  (plist-get store :nodes))
+
+(defmacro supertag-view-walk-test--vault (&rest body)
+  "Run BODY over a toy vault with vectors, stubbing the Store and the model.
+The vault: ROOT with five neighbours, two of them sharing a tag, and a
+sixth that the candidate cap drops."
+  (declare (indent 0))
+  `(let ((store (list :nodes (make-hash-table :test 'equal)))
+         (vectors (make-hash-table :test 'equal))
+         (supertag-view-walk-candidates 5)
+         (supertag-view-walk-per-tag 2)
+         (supertag-view-walk-include-archived nil))
+     (cl-labels
+         ((node (id title tags &optional content)
+            (supertag-view-walk-test--node store id title tags content))
+          (vector (id score)
+            (puthash id (cons (plist-get (gethash id (plist-get store :nodes)) :title)
+                              (supertag-view-walk-test--vector score))
+                     vectors)))
+       (node "root" "Root note" '("a"))
+       (node "n1" "First neighbour" '("a"))
+       (node "n2" "Second neighbour" '("a"))
+       (node "n3" "Third neighbour" '("b"))
+       (node "n4" "Fourth neighbour" '("c"))
+       (node "n5" "Fifth neighbour" '("d"))
+       (node "n6" "Sixth neighbour" '("e"))
+       (node "archived" "Archived neighbour" '("z"))
+       (node "empty" "   " '("z") "")
+       (puthash "archived" (plist-put (gethash "archived" (plist-get store :nodes))
+                                      :archived t)
+                (plist-get store :nodes))
+       (dolist (pair '(("root" . 1.0) ("n1" . 0.95) ("n2" . 0.9) ("n3" . 0.85)
+                       ("n4" . 0.8) ("n5" . 0.75) ("n6" . 0.7)
+                       ("archived" . 0.99) ("empty" . 0.98)))
+         (vector (car pair) (cdr pair)))
+       (cl-letf (((symbol-function 'supertag-store-get-collection)
+                  (lambda (_collection) (plist-get store :nodes)))
+                 ((symbol-function 'supertag-semantic--score)
+                  (lambda (a b) (* (aref a 0) (aref b 0))))
+                 ((symbol-function 'supertag-semantic--hash)
+                  (lambda (node) (plist-get node :title)))
+                 ((symbol-function 'supertag-node-archived-p)
+                  (lambda (node) (plist-get node :archived))))
+         (let ((supertag-semantic--vectors vectors)
+               (supertag-semantic-enabled t)
+               (supertag-semantic-model "stub"))
+           ,@body)))))
+
+(ert-deftest supertag-view-walk-expansion-offers-capped-neighbours ()
+  "One expansion returns the five closest, two per tag at most."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (children (gethash "root" (plist-get state :edges))))
+      ;; `archived' outscores everything and is left out; `empty' never scores;
+      ;; the sixth neighbour does not fit; the tag cap keeps n1 and n2 only.
+      (should (equal '("n1" "n2" "n3" "n4" "n5") children))
+      (should-not (memq "archived" children))
+      (should-not (memq "empty" children))
+      (should-not (memq "n6" children))
+      (should (equal '(strong strong related exploratory exploratory)
+                     (mapcar (lambda (id)
+                               (plist-get (supertag-view-walk--entry state id) :band))
+                             children))))))
+
+(ert-deftest supertag-view-walk-path-is-never-a-neighbour ()
+  "A node on the route is not offered again."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (state (supertag-view-walk-expand-in state "n1")))
+      (should-not (memq "root" (gethash "n1" (plist-get state :edges))))
+      (should (equal '("root" "n1") (supertag-view-walk--path state "n1"))))))
+
+(ert-deftest supertag-view-walk-collapse-keeps-the-branch ()
+  "Collapsing hides a branch; expanding it again restores the same rows."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (visible (supertag-view-walk--pre-order state))
+           (collapsed (supertag-view-walk-collapse-in state "root")))
+      (should (= 6 (length visible)))
+      (should (equal '("root") (supertag-view-walk--pre-order collapsed)))
+      ;; The expansion is remembered: expanding again reuses the cache.
+      (should (equal (length visible)
+                     (length (supertag-view-walk--pre-order
+                              (supertag-view-walk-expand-in collapsed "root"))))))))
+
+(ert-deftest supertag-view-walk-scene-gives-each-node-its-own-row ()
+  "No two visible nodes share a row, and a parent centres on its children."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (state (supertag-view-walk-expand-in state "n3"))
+           (scene (supertag-view-walk-scene state 10))
+           (rows (plist-get scene :rows))
+           (ys (mapcar (lambda (row) (plist-get row :y)) rows)))
+      (should (= (length ys) (length (delete-dups (copy-sequence ys)))))
+      (let ((parent (seq-find (lambda (row) (equal "root" (plist-get row :id))) rows))
+            (children (seq-filter (lambda (row) (= 1 (plist-get row :depth))) rows)))
+        ;; The parent sits above every child, and children are one column right.
+        (should (< (plist-get parent :y)
+                   (apply #'min (mapcar (lambda (row) (plist-get row :y)) children))))
+        (should (cl-every (lambda (row) (= 10 (plist-get row :x))) children)))
+      ;; Every child row that has children is itself one column further.
+      (let ((deep (seq-find (lambda (row) (= 2 (plist-get row :depth))) rows)))
+        (should (= 20 (plist-get deep :x)))))))
+
+(ert-deftest supertag-view-walk-rows-name-the-branch-corner ()
+  "The text renderer marks the last child with a corner, the root with none."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (rows (supertag-view-walk-rows state)))
+      (should (equal '(0 "root" "Root note" nil nil) (car rows)))
+      (should (equal "├─" (nth 4 (nth 1 rows))))
+      (should (equal "└─" (nth 4 (nth 5 rows)))))))
+
+(ert-deftest supertag-view-walk-route-is-the-path-not-the-tree ()
+  "The route to a node is its ancestors, in order."
+  (supertag-view-walk-test--vault
+    (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (state (supertag-view-walk-expand-in state "n3")))
+      (should (equal '(("root" "Root note") ("n3" "Third neighbour"))
+                     (supertag-view-walk-route state "n3"))))))
+
+(ert-deftest supertag-view-walk-says-why-meaning-is-unavailable ()
+  "Each unavailable case answers a status string and expands nothing."
+  (supertag-view-walk-test--vault
+    (let ((supertag-semantic--vectors nil))
+      (should (string-match-p "No semantic index yet"
+                              (plist-get (supertag-view-walk-expand-in
+                                          (supertag-view-walk-state "root") "root")
+                                         :status))))
+    (let ((supertag-semantic-enabled nil))
+      (should (string-match-p "off"
+                              (plist-get (supertag-view-walk-expand-in
+                                          (supertag-view-walk-state "root") "root")
+                                         :status))))
+    ;; A vector whose recorded hash no longer matches is stale.
+    (puthash "root" (cons "other text" (supertag-view-walk-test--vector 1.0))
+             supertag-semantic--vectors)
+    (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
+      (should (string-match-p "stale" (plist-get state :status)))
+      (should-not (gethash "root" (plist-get state :edges))))))
+
+(provide 'view-walk-test)
+;;; view-walk-test.el ends here

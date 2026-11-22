@@ -1309,3 +1309,83 @@
         (should (= 2 (length requests)))
         (should (equal '("n1") (plist-get batch :done)))
         (should (equal "n2" (plist-get batch :current)))))))
+
+(defmacro supertag-ai-test-with-superchat-2 (&rest body)
+  "Run BODY as if Superchat 2 were loaded and 1.x Runtime were not.
+SENT holds the arguments of each `superchat-llm-request' call, newest first;
+CANCELLED the handles given to `superchat-llm-cancel'."
+  (declare (indent 0))
+  `(let ((original (symbol-function 'fboundp))
+         (original-featurep (symbol-function 'featurep))
+         sent cancelled)
+     (cl-letf (((symbol-function 'featurep)
+                (lambda (feature &optional subfeature)
+                  (or (eq feature 'superchat)
+                      (funcall original-featurep feature subfeature))))
+               ((symbol-function 'fboundp)
+                (lambda (symbol) (and (not (memq symbol '(superchat-runtime-submit
+                                                          superchat-runtime-cancel
+                                                          superchat-sink-create)))
+                                      (funcall original symbol))))
+               ((symbol-function 'superchat-llm-request)
+                (lambda (messages &rest args)
+                  (let ((handle (list :n (length sent))))
+                    (push (append (list :messages messages :handle handle) args) sent)
+                    handle)))
+               ((symbol-function 'superchat-llm-cancel)
+                (lambda (handle) (push handle cancelled))))
+       ,@body)))
+
+(ert-deftest supertag-ai-superchat-2-sends-one-request-without-tools ()
+  (supertag-ai-test-with-superchat-2
+    (should (supertag-ai-superchat-available-p))
+    (supertag-ai--ensure-runtime)
+    (let (final)
+      (supertag-ai--submit
+       (list :prompt "P" :system-prompt "S" :tools 'none :deadline 60
+             :sink (supertag-ai--sink
+                    :final (lambda (run result) (setq final (list run result)))
+                    :error (lambda (&rest _) (error "No failure expected")))))
+      (let ((call (car sent)))
+        (should (equal '((:role user :text "P")) (plist-get call :messages)))
+        (should (equal "S" (plist-get call :system)))
+        (should-not (plist-get call :tools))
+        (funcall (plist-get call :on-done) '(:text "answer" :calls nil :model "m"))
+        ;; A second callback after settling is ignored.
+        (funcall (plist-get call :on-error) '(:message "late" :kind other)))
+      (should (equal '(nil (:text "answer")) final)))))
+
+(ert-deftest supertag-ai-superchat-2-reports-failure-and-timeout ()
+  (supertag-ai-test-with-superchat-2
+    (let (failures)
+      (supertag-ai--submit
+       (list :prompt "P" :system-prompt "S"
+             :sink (supertag-ai--sink
+                    :final #'ignore
+                    :error (lambda (_run failure) (push failure failures)))))
+      (funcall (plist-get (car sent) :on-error) '(:message "HTTP 401" :kind auth))
+      (should (equal '((:status failed :text "HTTP 401")) failures))
+      (setq failures nil)
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (_secs _repeat function) (funcall function) 'timer))
+                ((symbol-function 'cancel-timer) #'ignore))
+        (supertag-ai--submit
+         (list :prompt "P" :deadline 5
+               :sink (supertag-ai--sink
+                      :final #'ignore
+                      :error (lambda (_run failure) (push failure failures))))))
+      (should (equal '((:status timed-out :text "no reply within 5 seconds")) failures))
+      (should (equal (list (plist-get (car sent) :handle)) cancelled)))))
+
+(ert-deftest supertag-ai-superchat-2-cancel-silences-the-request ()
+  (supertag-ai-test-with-superchat-2
+    (let* ((called nil)
+           (handle (supertag-ai--submit
+                    (list :prompt "P"
+                          :sink (supertag-ai--sink
+                                 :final (lambda (&rest _) (setq called t))
+                                 :error (lambda (&rest _) (setq called t)))))))
+      (supertag-ai--cancel-run (plist-get handle :run-id))
+      (should (equal (list (plist-get (car sent) :handle)) cancelled))
+      (funcall (plist-get (car sent) :on-done) '(:text "late"))
+      (should-not called))))

@@ -816,7 +816,7 @@ buffer, and is never saved.  The buffer is safe to kill mid-request."
                    :record-conversation nil :deadline supertag-ai-timeout
                    :origin (list :surface 'supertag :prompt 'enrich-lines)
                    :sink
-                   (superchat-sink-create
+                   (supertag-ai--sink
                     :final
                     (lambda (_run result)
                       (unless settled

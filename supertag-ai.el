@@ -4,8 +4,8 @@
 ;;   supertag-ai-extract-tag-properties, supertag-ai-cancel-batch, supertag-ai-plan-apply, supertag-ai-plan-toggle-skip, supertag-ai-plan-mode
 ;; Dependencies: cl-lib, subr-x, org, json, format-spec, button,
 ;; supertag-services-sync, supertag-service-org,
-;; supertag-view-framework; superchat-runtime and superchat-sink are optional,
-;; loaded by the user;
+;; supertag-view-framework; Superchat is optional and loaded by the user:
+;; 1.x through superchat-runtime and superchat-sink, 2 through superchat-llm;
 ;; supertag-view-node refresh capabilities are used only when already available.
 
 ;;; Commentary:
@@ -25,6 +25,8 @@
 (declare-function superchat-runtime-submit "superchat-runtime" (request))
 (declare-function superchat-runtime-cancel "superchat-runtime" (run-id &optional response))
 (declare-function superchat-sink-create "superchat-sink" (&rest callbacks))
+(declare-function superchat-llm-request "superchat-llm" (messages &rest args))
+(declare-function superchat-llm-cancel "superchat-llm" (handle))
 (declare-function supertag-view-node--refresh-view "supertag-view-node" ())
 (declare-function supertag-view-node--buffer "supertag-view-node" ())
 (defvar supertag-view-node--current-node-id)
@@ -50,16 +52,97 @@
   "Return the persistent, non-Org Runtime host buffer."
   (get-buffer-create " *supertag-ai*"))
 
+(defun supertag-ai--superchat-2-p ()
+  "Non-nil when Superchat 2 is loaded and Superchat 1.x Runtime is not.
+Superchat 2 has no Runtime; its one-shot request lives in `superchat-llm',
+which loading `superchat' does not load, so it is required here."
+  (and (not (fboundp 'superchat-runtime-submit))
+       (featurep 'superchat)
+       (or (fboundp 'superchat-llm-request)
+           ;; lazy-require: optional, and only once the user has loaded Superchat 2.
+           (require 'superchat-llm nil t))
+       (fboundp 'superchat-llm-request)))
+
+(defun supertag-ai-superchat-available-p ()
+  "Non-nil when a Superchat that Supertag can send requests through is loaded."
+  (or (fboundp 'superchat-runtime-submit) (supertag-ai--superchat-2-p)))
+
 (defun supertag-ai--ensure-runtime ()
-  "Require an already loaded Superchat Runtime with the Sink contract."
-  (unless (fboundp 'superchat-runtime-submit)
-    (user-error "Supertag AI needs the superchat package loaded first (see README)"))
-  (unless (fboundp 'superchat-sink-create)
-    (user-error "Supertag AI needs Superchat Sink support (superchat-sink-create); update and load Superchat")))
+  "Require an already loaded Superchat: 1.x Runtime with the Sink contract, or 2."
+  (cond
+   ((fboundp 'superchat-runtime-submit)
+    (unless (fboundp 'superchat-sink-create)
+      (user-error "Supertag AI needs Superchat Sink support (superchat-sink-create); update and load Superchat")))
+   ((supertag-ai--superchat-2-p))
+   (t (user-error "Supertag AI needs the superchat package loaded first (see README)"))))
+
+(defun supertag-ai--sink (&rest callbacks)
+  "Return the sink of a request from CALLBACKS, :final and :error.
+:final gets the run and (:text S); :error gets the run and (:status S :text S).
+Superchat 1.x gets a real Sink; for Superchat 2 the plist itself is the sink,
+read by `supertag-ai--submit-2'."
+  (if (fboundp 'superchat-runtime-submit)
+      (apply 'superchat-sink-create callbacks)
+    callbacks))
 
 (defun supertag-ai--submit (request)
-  "Submit REQUEST through the sole public transport boundary."
-  (funcall 'superchat-runtime-submit request))
+  "Submit REQUEST through the sole public transport boundary.
+REQUEST has the shape Superchat 1.x Runtime takes, its sink made by
+`supertag-ai--sink'.  Return a plist whose :run-id `supertag-ai--cancel-run'
+takes."
+  (if (fboundp 'superchat-runtime-submit)
+      (funcall 'superchat-runtime-submit request)
+    (supertag-ai--submit-2 request)))
+
+(defun supertag-ai--submit-2 (request)
+  "Send REQUEST once through Superchat 2's `superchat-llm-request'.
+Only :prompt, :system-prompt, :deadline and :sink are read: no tool is
+offered and nothing is written to Superchat's Tape.  The sink's :error gets
+status `failed' or `timed-out'.  Return (:run-id (:cancel FUNCTION))."
+  (let* ((sink (plist-get request :sink))
+         (deadline (plist-get request :deadline))
+         (settled nil)
+         timer handle
+         (settle (lambda (key value)
+                   (unless settled
+                     (setq settled t)
+                     (when timer (cancel-timer timer))
+                     (funcall (plist-get sink key) nil value)))))
+    (setq handle
+          (funcall 'superchat-llm-request
+                   (list (list :role 'user :text (plist-get request :prompt)))
+                   :system (plist-get request :system-prompt)
+                   :on-done (lambda (response)
+                              (funcall settle :final
+                                       (list :text (plist-get response :text))))
+                   :on-error (lambda (failure)
+                               (funcall settle :error
+                                        (list :status 'failed
+                                              :text (or (plist-get failure :message)
+                                                        "Request failed"))))))
+    (when (and deadline (not settled))
+      (setq timer
+            (run-at-time deadline nil
+                         (lambda ()
+                           (ignore-errors (funcall 'superchat-llm-cancel handle))
+                           (funcall settle :error
+                                    (list :status 'timed-out
+                                          :text (format "no reply within %s seconds"
+                                                        deadline)))))))
+    (list :run-id
+          (list :cancel (lambda ()
+                          ;; A cancelled request calls neither callback.
+                          (setq settled t)
+                          (when timer (cancel-timer timer))
+                          (funcall 'superchat-llm-cancel handle))))))
+
+(defun supertag-ai--cancel-run (run)
+  "Cancel RUN, the :run-id `supertag-ai--submit' returned."
+  (cond
+   ((and (consp run) (functionp (plist-get run :cancel)))
+    (funcall (plist-get run :cancel)))
+   ((fboundp 'superchat-runtime-cancel)
+    (superchat-runtime-cancel run))))
 
 (defun supertag-ai--refresh (node-id)
   "Refresh a live Node View displaying NODE-ID, if present."
@@ -152,7 +235,7 @@
                       :sink
                       ;; Always live: delivery owns stale-token and cancellation
                       ;; checks, including batch advancement after terminal errors.
-                      (superchat-sink-create
+                      (supertag-ai--sink
                        :final
                        (lambda (_run result)
                          (supertag-ai--deliver
@@ -293,8 +376,8 @@ count."
       (let ((token (plist-get entry :token))
             (batch (and (equal node-id (plist-get supertag-ai--batch :current))
                         supertag-ai--batch)))
-        (when (and (plist-get entry :run-id) (fboundp 'superchat-runtime-cancel))
-          (superchat-runtime-cancel (plist-get entry :run-id)))
+        (when (plist-get entry :run-id)
+          (supertag-ai--cancel-run (plist-get entry :run-id)))
         ;; Inline delivery may have finalized this request or replaced its owner.
         (when-let* ((current (gethash node-id supertag-ai--candidates))
                     (_ (eq token (plist-get current :token)))
@@ -702,12 +785,11 @@ unwritten."
         (let ((inhibit-read-only t))
           (erase-buffer)
           (insert "Property plan expired after runtime reset; extract again.\n"))))
-    (when (fboundp 'superchat-runtime-cancel)
-      (dolist (run (delete-dups runs))
-        (condition-case err
-            (superchat-runtime-cancel run)
-          (error (message "Supertag AI: cancellation failed: %s"
-                          (error-message-string err))))))))
+    (dolist (run (delete-dups runs))
+      (condition-case err
+          (supertag-ai--cancel-run run)
+        (error (message "Supertag AI: cancellation failed: %s"
+                        (error-message-string err)))))))
 
 (provide 'supertag-ai)
 ;;; supertag-ai.el ends here

@@ -1670,7 +1670,7 @@ data 是一个属性列表：
   (pcase supertag-summary-provider
     ('auto
      ;; lazy-require: both packages are optional and only writing code needs one.
-     (cond ((progn (require 'superchat nil t) (fboundp 'superchat-runtime-submit))
+     (cond ((progn (require 'superchat nil t) (supertag-ai-superchat-available-p))
             'superchat)
            ((require 'gptel nil t) 'gptel)
            (t (user-error "Writing a panel or an agent needs superchat or gptel loaded"))))
@@ -1737,7 +1737,7 @@ otherwise the user's gptel defaults do.  No tools are offered."
          :record-conversation nil
          :origin (list :surface 'supertag :prompt 'summary)
          :deadline supertag-summary-timeout
-         :sink (superchat-sink-create
+         :sink (supertag-ai--sink
                 :final (lambda (_run result)
                          (funcall callback (plist-get result :text) 'completed))
                 :error (lambda (_run failure)

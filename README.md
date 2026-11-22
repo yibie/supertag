@@ -165,7 +165,7 @@ Optional. Each is needed only for the feature beside it:
 | Git backup and sync | The `git` program |
 | Similar notes | `curl` and an embedding service: Ollama, or any OpenAI-compatible one (LM Studio, vLLM, llama.cpp) |
 | At-point actions | [Embark](https://github.com/oantolin/embark); Supertag registers its actions when Embark loads |
-| AI commands | The superchat package, loaded before you run them |
+| AI commands | The superchat package (1.x or 2), loaded before you run them |
 | Summary panels and Stream agents | Superchat or [gptel](https://github.com/karthink/gptel); see `supertag-summary-provider` |
 
 ## Advanced features

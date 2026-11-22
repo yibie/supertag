@@ -317,6 +317,37 @@ file.  Panels are kept under the vault."
                 panel (format "(lambda (data width) (delete-file %S) (list))" victim))))
       (should (file-exists-p victim)))))
 
+;; The shape models get wrong: one bracket short at the end of a binding, so
+;; the body falls into the binding list.
+(defconst supertag-summary-test--short-binding
+  "(lambda (data width)
+  (let* ((total (length data))
+         (overview `(:type :flex
+                     :children ((:type :text :value \"x\")))
+    (cond
+     ((zerop total) (list overview))
+     (t (list overview)))))")
+
+(ert-deftest supertag-summary-names-the-line-a-bracket-is-missing-before ()
+  "A line indented outside the bracket that encloses it is where one is missing."
+  (should (equal '(5 "(cond" 3)
+                 (supertag-summary--shallow-line supertag-summary-test--short-binding)))
+  ;; Padding the end would only make it read as a binding named `cond'.
+  (should (equal supertag-summary-test--short-binding
+                 (supertag-summary--close-brackets supertag-summary-test--short-binding)))
+  (should (string-match-p "第 5 行「(cond」.*第 3 行开始.*在第 5 行之前"
+                          (supertag-summary--unbalanced
+                           supertag-summary-test--short-binding)))
+  ;; Plist keys aligned under :type, and comments, are not a missing bracket.
+  (should-not (supertag-summary--shallow-line
+               "(lambda (data width)
+  ;; a comment
+  (list `(:type :flex :direction :row
+          :children ((:type :text :value \"x\")))))"))
+  ;; A bracket short only at the end is still closed there.
+  (should (equal "(lambda (data width)\n  (list 1))"
+                 (supertag-summary--close-brackets "(lambda (data width)\n  (list 1)"))))
+
 (ert-deftest supertag-summary-closes-up-to-two-missing-brackets ()
   "A reply one or two brackets short is closed at its end; anything else is left as it is."
   (should (equal "(list (list 1))"

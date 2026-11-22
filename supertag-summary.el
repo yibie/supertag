@@ -1122,6 +1122,37 @@ Return (STATUS . OUTPUT).  STATUS is nil when the child had to be stopped."
           (cons (process-exit-status process)
                 (string-trim (buffer-string))))))))
 
+(defun supertag-summary--shallow-line (code)
+  "Return where CODE's indentation and brackets disagree, or nil.
+That is the first line that starts at or left of the bracket enclosing it:
+its indentation puts it outside that expression, its brackets inside, so a
+closing bracket is missing before it.  The value is (LINE TEXT OPEN-LINE),
+OPEN-LINE the line of the enclosing bracket.  Lines inside strings and
+comments are not looked at."
+  (with-temp-buffer
+    (with-syntax-table emacs-lisp-mode-syntax-table
+      (insert code)
+      (goto-char (point-min))
+      (let (hit)
+        (while (and (not hit) (zerop (forward-line 1)) (not (eobp)))
+          (back-to-indentation)
+          (let ((state (syntax-ppss)))
+            (unless (or (eolp) (nth 3 state) (nth 4 state) (eq (char-after) ?\;)
+                        (null (nth 1 state)))
+              (when (<= (current-column)
+                        (save-excursion (goto-char (nth 1 state)) (current-column)))
+                (setq hit (list (line-number-at-pos)
+                                (buffer-substring-no-properties (point) (line-end-position))
+                                (line-number-at-pos (nth 1 state))))))))
+        hit))))
+
+(defun supertag-summary--shallow-report (where)
+  "Say what WHERE, a value of `supertag-summary--shallow-line', means."
+  (pcase-let ((`(,line ,text ,open) where))
+    (format "第 %d 行「%s」的缩进说明它在第 %d 行开始的表达式之外，但括号让它落在了里面：它前面少了右括号。在第 %d 行之前把那个表达式闭合"
+            line (truncate-string-to-width (string-trim text) 40 nil nil "…")
+            open line)))
+
 (defun supertag-summary--unbalanced (code)
   "Return why CODE is not one whole expression, or nil when it is.
 The child Emacs would only say it reached the end of the file, which gives
@@ -1137,8 +1168,11 @@ the model nothing to correct."
           (format "字符串没有闭合：从第 %d 行开始的字符串一直到代码末尾都没有结束的引号"
                   (funcall line (nth 8 state))))
          ((> depth 0)
-          (format "括号不配对：代码结尾处少了 %d 个右括号。最内层没有闭合的左括号在第 %d 行"
-                  depth (funcall line (nth 1 state))))
+          (if-let* ((where (supertag-summary--shallow-line code)))
+              (format "括号不配对：少了 %d 个右括号。%s"
+                      depth (supertag-summary--shallow-report where))
+            (format "括号不配对：代码结尾处少了 %d 个右括号。最内层没有闭合的左括号在第 %d 行"
+                    depth (funcall line (nth 1 state)))))
          ((< depth 0)
           (goto-char (point-min))
           (let ((level 0) (where nil))
@@ -1163,14 +1197,16 @@ the model nothing to correct."
 (defun supertag-summary--close-brackets (code)
   "Return CODE with up to two missing closing brackets added at its end.
 Models often stop one or two brackets short and cannot find where when told.
-CODE is returned unchanged when it is open inside a string or comment, or
-more than two brackets are missing; the check then reports why."
+CODE is returned unchanged when it is open inside a string or comment, more
+than two brackets are missing, or a line's indentation shows that a bracket
+is missing before it, not at the end; the check then reports why."
   (with-temp-buffer
     (with-syntax-table emacs-lisp-mode-syntax-table
       (insert code)
       (let* ((state (syntax-ppss (point-max)))
              (depth (car state)))
-        (if (and (<= 1 depth 2) (not (nth 3 state)) (not (nth 4 state)))
+        (if (and (<= 1 depth 2) (not (nth 3 state)) (not (nth 4 state))
+                 (not (supertag-summary--shallow-line code)))
             (concat code (make-string depth ?\)))
           code)))))
 
@@ -1179,7 +1215,15 @@ more than two brackets are missing; the check then reports why."
 Return (:ok ELEMENTS UNRESOLVED) or (:failed TEXT)."
   (if-let* ((problem (supertag-summary--unbalanced code)))
       (list :failed problem)
-    (supertag-summary--run-field panel code width)))
+    (let ((result (supertag-summary--run-field panel code width))
+          where)
+      ;; Brackets that balance can still sit in the wrong place: the error
+      ;; from the child names a form, never the line to change.
+      (if (and (eq (car result) :failed)
+               (setq where (supertag-summary--shallow-line code)))
+          (list :failed (format "%s。另外，%s" (cadr result)
+                                (supertag-summary--shallow-report where)))
+        result))))
 
 (defun supertag-summary--run-field (panel code width)
   "Run CODE, one whole expression, for PANEL at WIDTH.

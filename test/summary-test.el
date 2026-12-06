@@ -148,7 +148,12 @@ file.  Panels are kept under the vault."
                  "* TODO Stray errand #task\n:PROPERTIES:\n:ID:       ws-s1\n:END:\n"))
        (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
        (setq supertag-async--queue nil)
-       (unwind-protect (progn ,@body)
+       ;; Whether a panel reads is asked of the model before its layout;
+       ;; here every panel keeps what it has, unless a test says otherwise.
+       (unwind-protect
+           (cl-letf (((symbol-function 'supertag-summary--plan)
+                      (lambda (_name _prompt kept callback) (funcall callback kept))))
+             ,@body)
          (dolist (buffer (buffer-list))
            (when (string-prefix-p "*Supertag Summary" (buffer-name buffer))
              (kill-buffer buffer)))))))
@@ -860,13 +865,14 @@ file.  Panels are kept under the vault."
 ;;; Asking the model
 
 (ert-deftest supertag-summary-prompts-are-well-formed ()
-  "The prompts describe records, the 11 elements and intact examples."
+  "The prompts describe records, the 12 elements and intact examples."
   (supertag-summary-test-with-vault
     (let ((panel (supertag-summary--system))
           (component (supertag-summary--component-system 'week-heat)))
       (dolist (type (mapcar #'car supertag-summary--keys))
-        (should (string-match-p (regexp-quote (format "(:type %s " type)) panel)))
-      (should (= 11 (length supertag-summary--keys)))
+        (should (string-match-p (concat (regexp-quote (format "(:type %s" type)) "[ )]")
+                                panel)))
+      (should (= 12 (length supertag-summary--keys)))
       (should (string-match-p ":owner 这条记录按大纲位置所属" panel))
       (should (string-match-p "(format \"%d open of %d\"" panel))
       (should (string-match-p "\"%u\"" panel))
@@ -1123,6 +1129,581 @@ file.  Panels are kept under the vault."
                 (lambda (prompt _system callback) (funcall callback (upcase prompt) 'completed))))
     (supertag-summary--ask "hi" "s" (lambda (text status) (setq result (list text status))))
     (should (equal result '("HI" completed)))))
+
+;;; The reading layer
+
+(defun supertag-summary-test--reader (log)
+  "Return a model that groups and gives feedback, calling LOG on each call.
+LOG gets (KIND PROMPT); KIND is `group' or `feedback'.  Grouping puts the first two keys it is shown in topic A
+\(or in topic t1 when topics already exist) and the rest in topic B; feedback
+is \"advice:\" followed by the topic name and the number of notes."
+  (lambda (prompt system callback)
+    (funcall log (list (if (string-match-p "归堆" system) 'group 'feedback) prompt))
+    (if (string-match-p "归堆" system)
+        (let (keys (start 0))
+          (while (string-match "^\\[\\(r[0-9]+\\)\\]" prompt start)
+            (push (match-string 1 prompt) keys)
+            (setq start (match-end 0)))
+          (setq keys (nreverse keys))
+          (funcall callback
+                   (json-encode
+                    (if (string-match-p "已经有这些话题" prompt)
+                        `((topics . [((id . "t1") (members . ,(vconcat keys)))]))
+                      `((topics . [((name . "A") (about . "first")
+                                    (members . ,(vconcat (seq-take keys 2))))
+                                   ((name . "B") (about . "rest")
+                                    (members . ,(vconcat (seq-drop keys 2))))]))))
+                   'completed))
+      (string-match "话题：\\([^（]+\\)" prompt)
+      (funcall callback
+               (format "advice:%s:%d" (match-string 1 prompt)
+                       (with-temp-buffer
+                         (insert prompt)
+                         (how-many "^\\[[0-9]+\\]" (point-min) (point-max))))
+               'completed))))
+
+(defconst supertag-summary-test--advice-layout
+  "(lambda (data width)
+  (let ((readings (plist-get data :readings)))
+    (if (null readings)
+        (list '(:type supertag-summary-read))
+      (mapcar
+       (lambda (topic)
+         `(:type :flex :direction :column :gap 0 :surface t
+           :children
+           ,(append
+             (list `(:type supertag-summary-fill :label ,(plist-get topic :name) :tone 1))
+             (mapcar (lambda (paragraph) `(:type :text :value ,paragraph))
+                     (split-string (or (plist-get topic :advice) \"\") \"\\n\\n+\" t))
+             (mapcar (lambda (ref)
+                       `(:type supertag-summary-link :node ,ref :label ,ref
+                         :width ,(min width 30)))
+                     (plist-get topic :members)))))
+       (plist-get readings :topics)))))"
+  "A layout that draws each topic's feedback and links its notes.")
+
+(defmacro supertag-summary-test-with-reading (&rest body)
+  "Run BODY in the vault with panel `board' read once; `calls' logs the model.
+The reading sentence is \"say what to do next\"."
+  (declare (indent 0) (debug t))
+  `(supertag-summary-test-with-vault
+     (supertag-summary--accept (supertag-summary-test--panel)
+                               supertag-summary-test--advice-layout)
+     (let* ((calls nil)
+            (supertag-summary-provider
+             (supertag-summary-test--reader (lambda (call) (push call calls)))))
+       (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+         (supertag-summary-read "board" "say what to do next"))
+       ,@body)))
+
+(defun supertag-summary-test--readings ()
+  "Return the `:readings' panel `board' draws now."
+  (plist-get (cdr (supertag-summary--panel-data (supertag-summary--panel "board")))
+             :readings))
+
+(ert-deftest supertag-summary-reading-groups-then-writes-feedback ()
+  "A reading sends bodies, groups, writes one feedback per topic, and is drawn."
+  (supertag-summary-test-with-reading
+    (should (equal (mapcar #'car (reverse calls)) '(group feedback feedback)))
+    (should (string-match-p "Body secret alpha" (cadr (car (last calls)))))
+    (should (string-match-p "say what to do next" (cadr (car (last calls)))))
+    (let ((readings (supertag-summary-test--readings)))
+      (should (equal (plist-get readings :instruction) "say what to do next"))
+      (should (eql (plist-get readings :pending) 0))
+      (should (equal (mapcar (lambda (topic) (plist-get topic :advice))
+                             (plist-get readings :topics))
+                     '("advice:A:2" "advice:B:5")))
+      (should-not (cl-some (lambda (topic) (plist-get topic :stale))
+                           (plist-get readings :topics)))
+      (should (equal (sort (apply #'append
+                                  (mapcar (lambda (topic) (plist-get topic :members))
+                                          (plist-get readings :topics)))
+                           #'string<)
+                     (sort (mapcar #'cadr (supertag-summary-test--rows)) #'string<)))
+      (should (null (plist-get readings :loose))))
+    ;; The sentence is kept in the panel file; a revise keeps it there.
+    (cl-letf (((symbol-function 'supertag-summary--ask)
+               (lambda (prompt _system callback)
+                 (should (string-match-p "这块面板有 :readings：2 个话题" prompt))
+                 (should (string-match-p ":members (\"n[0-9]+\"" prompt))
+                 (funcall callback supertag-summary-test--board 'completed))))
+      (supertag-summary-revise "board" "show the advice"))
+    (pcase (supertag-summary--read (supertag-summary--file "board") 'panel)
+      (`(:ok ,data)
+       (should (equal (plist-get data :reading) "say what to do next")))
+      (outcome (ert-fail outcome)))))
+
+(ert-deftest supertag-summary-reading-updates-only-what-changed ()
+  "A changed note is regrouped alone; only the topics it touches are rewritten."
+  (supertag-summary-test-with-reading
+    (with-temp-file projects
+      (insert (replace-regexp-in-string "Body secret alpha\\." "Body changed."
+                                        (supertag-document-test-disk projects))))
+    (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
+    (setq calls nil)
+    (let ((readings (supertag-summary-test--readings)))
+      (should (eql (plist-get readings :pending) 1))
+      (should (= 1 (cl-count-if (lambda (topic) (plist-get topic :stale))
+                                (plist-get readings :topics)))))
+    (cl-letf (((symbol-function 'read-multiple-choice)
+               (lambda (_prompt choices &rest _)
+                 (should (eq ?i (car (car choices))))
+                 (assq ?i choices))))
+      (supertag-summary-open "board" t))
+    (should (equal (mapcar #'car (reverse calls)) '(group feedback feedback)))
+    (let ((group (cadr (car (last calls)))))
+      (should (string-match-p "Body changed" group))
+      (should (= 1 (with-temp-buffer (insert group)
+                                     (how-many "^\\[r[0-9]+\\]" (point-min) (point-max))))))
+    (let ((readings (supertag-summary-test--readings)))
+      (should (eql (plist-get readings :pending) 0))
+      (should-not (cl-some (lambda (topic) (plist-get topic :stale))
+                           (plist-get readings :topics))))))
+
+(ert-deftest supertag-summary-reading-never-runs-without-a-yes ()
+  "[Enforced] Drawing never calls a model; opening sends nothing without a yes."
+  (supertag-summary-test-with-reading
+    (cl-letf (((symbol-function 'supertag-summary--ask)
+               (lambda (&rest _) (ert-fail "the model was asked")))
+              ((symbol-function 'read-multiple-choice)
+               (lambda (_prompt choices &rest _) (assq ?l choices))))
+      ;; Up to date: opening asks nothing.
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (&rest _) (ert-fail "the user was asked"))))
+        (supertag-summary-open "board" t))
+      ;; Out of date: "later" sends nothing, and drawing shows the old text.
+      (with-temp-file projects
+        (insert (supertag-document-test-disk projects)
+                "* TODO New errand #task\n:PROPERTIES:\n:ID:       ws-new\n:END:\nFresh body.\n"))
+      (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
+      (supertag-summary-open "board" t)
+      (with-current-buffer "*Supertag Summary: board*"
+        (textui-refresh (current-buffer)))
+      (let ((readings (supertag-summary-test--readings)))
+        (should (eql (plist-get readings :pending) 1))
+        (should (= 1 (length (plist-get readings :loose))))))
+    ;; A new sentence is sent only after the user agrees.
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil))
+              ((symbol-function 'supertag-summary--ask)
+               (lambda (&rest _) (ert-fail "the model was asked"))))
+      (should-error (supertag-summary-read "board" "another sentence")
+                    :type 'user-error))
+    (should (equal (plist-get (supertag-summary--panel "board") :reading)
+                   "say what to do next"))))
+
+(ert-deftest supertag-summary-reading-grouping-reply-is-checked ()
+  "Unknown keys are dropped, a key named twice stays first, unnamed keys are loose."
+  (let ((keys '(("r1" . "a") ("r2" . "b") ("r3" . "c"))))
+    (should (equal (supertag-summary--grouping
+                    "```json\n{\"topics\": [{\"name\": \"X\", \"about\": \"x\", \"members\": [\"r1\", \"r9\", \"r2\"]},
+ {\"name\": \"Y\", \"members\": [\"r2\"]}]}\n```"
+                    keys nil)
+                   '(:ok ((nil "X" "x" ("a" "b"))) ("c"))))
+    (should (eq :failed (car (supertag-summary--grouping "not json" keys nil))))
+    (should (eq :failed (car (supertag-summary--grouping
+                              "{\"topics\": [{\"name\": \"X\", \"members\": [\"r9\"]}]}"
+                              keys nil))))
+    ;; With topics to join, placing nothing leaves every key loose.
+    (should (equal (supertag-summary--grouping
+                    "Here you go: {\"topics\": []} done." keys '((:id "t1")))
+                   '(:ok nil ("a" "b" "c"))))
+    (should (eq :failed (car (supertag-summary--grouping "{\"topics\": []}" keys nil))))
+    ;; An existing topic is joined by its id; an unknown id makes a new topic.
+    (should (equal (supertag-summary--grouping
+                    "{\"topics\": [{\"id\": \"t1\", \"members\": [\"r1\"]}, {\"id\": \"t7\", \"name\": \"Z\", \"members\": [\"r2\"]}]}"
+                    keys '((:id "t1" :name "Old")))
+                   '(:ok (("t1" nil nil ("a")) (nil "Z" nil ("b"))) ("c"))))))
+
+(ert-deftest supertag-summary-reading-refused-grouping-is-retried-once ()
+  "A refused grouping reply goes back once with its reason, then the run stops."
+  (supertag-summary-test-with-vault
+    (supertag-summary--accept (supertag-summary-test--panel)
+                              supertag-summary-test--board)
+    (let ((prompts nil))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+                ((symbol-function 'supertag-summary--ask)
+                 (lambda (prompt _system callback)
+                   (push prompt prompts)
+                   (funcall callback "no json here" 'completed))))
+        (supertag-summary-read "board" "say what to do next"))
+      (should (= 2 (length prompts)))
+      (should (string-match-p "你上次的回复被拒绝了" (car prompts)))
+      (should-not (gethash "board" supertag-summary--reading-runs))
+      (should (null (supertag-summary-test--readings))))))
+
+(ert-deftest supertag-summary-reading-may-leave-a-new-note-loose ()
+  "A new note that fits no topic stays loose and rewrites no feedback."
+  (supertag-summary-test-with-reading
+    (with-temp-file projects
+      (insert (supertag-document-test-disk projects)
+              "* TODO Unrelated errand #task\n:PROPERTIES:\n:ID:       ws-new\n:END:\nFresh body.\n"))
+    (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
+    (let ((asked nil))
+      (cl-letf (((symbol-function 'supertag-summary--ask)
+                 (lambda (_prompt system callback)
+                   (push system asked)
+                   (funcall callback "{\"topics\": []}" 'completed)))
+                ((symbol-function 'read-multiple-choice)
+                 (lambda (_prompt choices &rest _) (assq ?i choices))))
+        (supertag-summary-open "board" t))
+      (should (equal asked (list supertag-summary--grouping-system))))
+    (let ((readings (supertag-summary-test--readings)))
+      (should (eql (plist-get readings :pending) 0))
+      (should (= 1 (length (plist-get readings :loose))))
+      (should-not (cl-some (lambda (topic) (plist-get topic :stale))
+                           (plist-get readings :topics))))
+    (should-not (gethash "board" supertag-summary--reading-runs))))
+
+(ert-deftest supertag-summary-reading-is-drawn-at-120-and-80 ()
+  "A layout that reads `:readings' passes acceptance with long feedback."
+  (supertag-summary-test-with-reading
+    (let ((snapshot (supertag-summary--reading-load "board"))
+          (long (mapconcat (lambda (_) (make-string 200 ?长)) '(1 2 3) "\n\n")))
+      (dolist (topic (plist-get snapshot :topics))
+        (plist-put topic :advice long))
+      (supertag-summary--reading-save "board" snapshot)
+      (let ((panel (supertag-summary--panel "board")))
+        (supertag-summary--sync panel)
+        (should (equal (supertag-summary--check panel supertag-summary-test--advice-layout)
+                       '(:ok)))
+        (let ((text (substring-no-properties
+                     (supertag-summary-test--page
+                      panel supertag-summary-test--advice-layout 80))))
+          (should (string-match-p " A " text))
+          (should (string-match-p "长长长" text)))))))
+
+(defconst supertag-summary-test--plan (symbol-function 'supertag-summary--plan)
+  "The real `supertag-summary--plan', which the vault fixture replaces.")
+
+(ert-deftest supertag-summary-design-decides-the-reading-first ()
+  "Design asks first whether the panel reads, from the sentence alone; the layout hears the answer."
+  (supertag-summary-test-with-vault
+    (let ((plan supertag-summary-test--plan)
+          (sent nil))
+      (cl-letf (((symbol-function 'supertag-summary--plan) plan)
+                ((symbol-function 'supertag-summary--ask)
+                 (lambda (prompt system callback)
+                   (push (list prompt system) sent)
+                   (funcall callback
+                            (if (eq system supertag-summary--plan-system)
+                                "{\"reading\": \"group by topic, advise like an elder\"}"
+                              supertag-summary-test--advice-layout)
+                            'completed))))
+        (supertag-summary-design "prj" "board" "an elder's advice per topic"))
+      (setq sent (nreverse sent))
+      (should (eq (cadr (car sent)) supertag-summary--plan-system))
+      (should (string-match-p "an elder's advice per topic" (car (car sent))))
+      (should-not (string-match-p "Write the announcement\\|Body secret" (car (car sent))))
+      (should (string-match-p "读法是：group by topic, advise like an elder" (car (cadr sent))))
+      (pcase (supertag-summary--read (supertag-summary--file "board") 'panel)
+        (`(:ok ,data)
+         (should (equal (plist-get data :reading) "group by topic, advise like an elder")))
+        (outcome (ert-fail outcome)))
+      ;; A revise that leaves the reading alone keeps it; one that drops it,
+      ;; drops it.  A reply that cannot be read keeps it too.
+      (dolist (case '(("{\"reading\": null}" . nil)
+                      ("{\"keep\": true}" . "group by topic, advise like an elder")
+                      ("{\"reading\": \" group by topic,  advise like an elder\"}"
+                       . "group by topic, advise like an elder")
+                      ("{\"reading\": \"advise sharply\"}" . "advise sharply")
+                      ("no json" . "group by topic, advise like an elder")))
+        (supertag-summary--keep
+         (plist-put (supertag-summary--panel "board") :reading
+                    "group by topic, advise like an elder"))
+        (cl-letf (((symbol-function 'supertag-summary--plan) plan)
+                  ((symbol-function 'supertag-summary--ask)
+                   (lambda (_prompt system callback)
+                     (funcall callback
+                              (if (eq system supertag-summary--plan-system)
+                                  (car case)
+                                supertag-summary-test--advice-layout)
+                              'completed))))
+          (supertag-summary-revise "board" "change"))
+        (should (equal (plist-get (supertag-summary--panel "board") :reading)
+                       (cdr case)))))))
+
+(ert-deftest supertag-summary-reading-layout-is-checked-both-ways ()
+  "A panel with a reading is accepted only if it draws with and without `:readings'."
+  (supertag-summary-test-with-vault
+    (let ((panel (supertag-summary-test--panel))
+          (wide "(lambda (data width)
+  (if (plist-get data :readings)
+      (list `(:type supertag-summary-line :value ,(make-string 200 ?x)))
+    (list '(:type supertag-summary-read))))"))
+      (should (equal (supertag-summary--check panel wide) '(:ok)))
+      (plist-put panel :reading "advise")
+      (pcase (supertag-summary--check panel wide)
+        (`(:failed ,reason)
+         (should (string-match-p "\\`模拟 :readings 有值" reason))
+         (should (string-match-p "行超出" reason)))
+        (verdict (ert-fail (list "a layout that cannot draw readings passed" verdict))))
+      (should (equal (supertag-summary--check panel supertag-summary-test--advice-layout)
+                     '(:ok))))))
+
+(ert-deftest supertag-summary-read-button-reads-on-click ()
+  "The read button names the notes it reads; a click sends them without another question."
+  (supertag-summary-test-with-vault
+    (let ((panel (supertag-summary-test--panel))
+          (calls nil))
+      (plist-put panel :reading "say what to do next")
+      (supertag-summary--accept panel supertag-summary-test--advice-layout)
+      (with-current-buffer "*Supertag Summary: board*"
+        (should (string-match-p "\\[ READ 7 NOTES +\\]" (buffer-string))))
+      (let ((supertag-summary-provider
+             (supertag-summary-test--reader (lambda (call) (push call calls)))))
+        (cl-letf (((symbol-function 'yes-or-no-p)
+                   (lambda (&rest _) (ert-fail "the user was asked")))
+                  ((symbol-function 'read-multiple-choice)
+                   (lambda (&rest _) (ert-fail "the user was asked"))))
+          ;; Opening a panel never read asks nothing: the button is there.
+          (supertag-summary-open "board" t)
+          (should-not calls)
+          (supertag-summary--read-button "board")))
+      (should (equal (mapcar #'car (reverse calls)) '(group feedback feedback)))
+      (with-current-buffer "*Supertag Summary: board*"
+        (textui-refresh (current-buffer))
+        (should (string-match-p "advice:A:2" (buffer-string)))
+        (should-not (string-match-p "READ 7 NOTES" (buffer-string)))))))
+
+(ert-deftest supertag-summary-reading-layout-must-offer-the-button ()
+  "A panel that reads but was never read must draw the read button."
+  (supertag-summary-test-with-vault
+    (let ((panel (supertag-summary-test--panel)))
+      (plist-put panel :reading "advise")
+      (pcase (supertag-summary--check panel "(lambda (data width)
+  (list (if (plist-get data :readings)
+            '(:type :text :value \"advice\")
+          '(:type :text :value \"长者的话还没写\"))))")
+        (`(:failed ,reason)
+         (should (string-match-p "supertag-summary-read" reason)))
+        (verdict (ert-fail (list "a panel with no way to read passed" verdict)))))))
+
+(ert-deftest supertag-summary-reading-that-cannot-be-drawn-is-fixed ()
+  "When real feedback breaks the layout, the model is asked once to fix it, and the fix is kept."
+  (supertag-summary-test-with-vault
+    (let* ((panel (supertag-summary-test--panel))
+           (breaks "(lambda (data width)
+  (if (plist-get data :readings)
+      (list `(:type supertag-summary-line :value ,(make-string 200 ?x)))
+    (list '(:type supertag-summary-read))))")
+           (layouts nil)
+           (reader (supertag-summary-test--reader #'ignore))
+           (supertag-summary-provider
+            (lambda (prompt system callback)
+              (if (equal system (supertag-summary--system))
+                  (progn (push prompt layouts)
+                         (funcall callback supertag-summary-test--advice-layout 'completed))
+                (funcall reader prompt system callback)))))
+      (plist-put panel :reading "say what to do next")
+      (supertag-summary--accept panel breaks)
+      (supertag-summary--read-button "board")
+      (should (= 1 (length layouts)))
+      (should (string-match-p "画不出来：.*行超出" (car layouts)))
+      (should (equal (plist-get (supertag-summary--panel "board") :code)
+                     supertag-summary-test--advice-layout))
+      (should (equal (plist-get (supertag-summary--panel "board") :reading)
+                     "say what to do next")))))
+
+;;; Links a panel declares
+
+(defun supertag-summary-test--add-links (tmp projects)
+  "Add an essay under another tag citing two records, and a record citing one.
+TMP is the vault and PROJECTS its Org file of projects."
+  (supertag-tag-create (list :id "article" :name "article"))
+  (with-temp-file (expand-file-name "essays.org" tmp)
+    (insert "* Essay on launches #article\n:PROPERTIES:\n:ID:       ws-essay\n:CREATED:  [2026-04-01 Wed]\n:END:\n"
+            "Uses [[id:ws-a1][the announcement]] and [[id:ws-alpha][Alpha]].\n"))
+  (with-temp-file projects
+    (insert "#+TODO: TODO NEXT DOING | DONE\n"
+            "* Alpha launch #prj\n:PROPERTIES:\n:ID:       ws-alpha\n:END:\n"
+            "** TODO Write the announcement #task\n:PROPERTIES:\n:ID:       ws-a1\n:CREATED:  [2026-03-02 Mon]\n:END:\n"
+            "** NEXT Call the printer #task\n:PROPERTIES:\n:ID:       ws-a3\n:END:\nSee [[id:ws-a1][the announcement]].\n"))
+  (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
+  (setq supertag-async--queue nil))
+
+(defun supertag-summary-test--record (data title)
+  "Return the record of DATA titled TITLE."
+  (seq-find (lambda (entry) (equal (plist-get entry :title) title))
+            (plist-get data :records)))
+
+(ert-deftest supertag-summary-links-come-only-when-declared ()
+  "A record carries backlinks and references only when its panel declares them."
+  (supertag-summary-test-with-vault
+    (supertag-summary-test--add-links tmp projects)
+    (let ((plain (supertag-summary-test--record
+                  (cdr (supertag-summary--collect "prj")) "Write the announcement")))
+      (should-not (plist-member plain :backlinks))
+      (should-not (plist-member plain :references)))
+    (let* ((data (cdr (supertag-summary--collect "prj" '(backlinks references))))
+           (a1 (supertag-summary-test--record data "Write the announcement"))
+           (a3 (supertag-summary-test--record data "Call the printer"))
+           (a3-ref (plist-get a3 :ref)))
+      ;; Sorted by day: the printer has none, the essay has its CREATED.
+      (should (equal (mapcar (lambda (link) (list (plist-get link :ref)
+                                                  (plist-get link :title)
+                                                  (plist-get link :tags)))
+                             (plist-get a1 :backlinks))
+                     `((,a3-ref "Call the printer" ("task"))
+                       (nil "Essay on launches" ("article")))))
+      (should (equal (plist-get (cadr (plist-get a1 :backlinks)) :day) "2026-04-01"))
+      (should (equal (mapcar (lambda (link) (plist-get link :title))
+                             (plist-get a3 :references))
+                     '("Write the announcement")))
+      (should (null (plist-get a1 :references))))
+    (should (equal (supertag-summary--with '("references" "nonsense" backlinks))
+                   '(backlinks references)))))
+
+(ert-deftest supertag-summary-linked-notes-follow-the-panel-rules ()
+  "A linked note in a skipped file or archived is left out; a whole-file essay is in."
+  (supertag-summary-test-with-vault
+    (supertag-summary-test--add-links tmp projects)
+    (make-directory (expand-file-name "long" tmp) t)
+    (with-temp-file (expand-file-name "long/whole.org" tmp)
+      (insert ":PROPERTIES:\n:ID:       ws-whole\n:END:\n#+title: A whole-file essay\n"
+              "#+filetags: :article:\n\nCites [[id:ws-a1][the announcement]].\n"))
+    (with-temp-file (expand-file-name "private.org" tmp)
+      (insert "* Private draft #article\n:PROPERTIES:\n:ID:       ws-private\n:END:\n"
+              "Cites [[id:ws-a1][the announcement]].\n"))
+    (with-temp-file (expand-file-name "shelf.org" tmp)
+      (insert "* Shelved essay #article :ARCHIVE:\n:PROPERTIES:\n:ID:       ws-shelved\n:END:\n"
+              "Cites [[id:ws-a1][the announcement]].\n"))
+    (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
+    (setq supertag-async--queue nil)
+    (let* ((supertag-summary-skip-file-regexp "private\\.org\\'")
+           (supertag-view-include-archived nil)
+           (a1 (supertag-summary-test--record
+                (cdr (supertag-summary--collect "prj" '(backlinks)))
+                "Write the announcement"))
+           (titles (mapcar (lambda (link) (plist-get link :title))
+                           (plist-get a1 :backlinks))))
+      (should (member "A whole-file essay" titles))
+      (should (equal (mapcar (lambda (link) (plist-get link :file))
+                             (plist-get a1 :backlinks))
+                     ;; Sorted by day; the record citing it is in projects.org.
+                     (mapcar (lambda (link)
+                               (pcase (plist-get link :title)
+                                 ("A whole-file essay" "long/whole.org")
+                                 ("Essay on launches" "essays.org")
+                                 (_ "projects.org")))
+                             (plist-get a1 :backlinks))))
+      (should (member "Essay on launches" titles))
+      (should-not (member "Private draft" titles))
+      (should-not (member "Shelved essay" titles)))))
+
+(ert-deftest supertag-summary-a-new-link-changes-a-declared-panel ()
+  "A panel with links sees a new link as changed records; one without does not."
+  (supertag-summary-test-with-vault
+    (supertag-summary-test--add-links tmp projects)
+    (let* ((plain (supertag-summary-test--panel "plain"))
+           (linked (plist-put (supertag-summary-test--panel "linked") :with '(backlinks)))
+           (before (list (supertag-summary--sync plain) (supertag-summary--sync linked))))
+      (with-temp-file (expand-file-name "more.org" tmp)
+        (insert "* Another essay #article\n:PROPERTIES:\n:ID:       ws-essay2\n:END:\n"
+                "Cites [[id:ws-a3][printer]].\n"))
+      (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
+      (setq supertag-async--queue nil)
+      (should (equal (supertag-summary--sync plain) (car before)))
+      (should-not (equal (supertag-summary--sync linked) (cadr before))))))
+
+(ert-deftest supertag-summary-design-declares-links-and-hides-their-titles ()
+  "Design asks for links with the reading; the sample counts them and names none."
+  (supertag-summary-test-with-vault
+    (supertag-summary-test--add-links tmp projects)
+    (let (sent)
+      (cl-letf (((symbol-function 'supertag-summary--plan) supertag-summary-test--plan)
+                ((symbol-function 'supertag-summary--ask)
+                 (lambda (prompt system callback)
+                   (push (list prompt system) sent)
+                   (funcall callback
+                            (if (eq system supertag-summary--plan-system)
+                                "{\"reading\": null, \"with\": [\"backlinks\", \"cousins\"]}"
+                              supertag-summary-test--board)
+                            'completed))))
+        (supertag-summary-design "prj" "used" "which tasks got used in an article"))
+      (let ((layout (car (car sent))))
+        (should (= 2 (length sent)))
+        (should (string-match-p ":backlinks 链接到这条记录的笔记" layout))
+        (should (string-match-p ":backlinks：2 条记录有，最多的一条有 2 篇" layout))
+        (should (string-match-p ":backlinks ((:ref nil :title \"…\"" layout))
+        (should (string-match-p ":file \"…\")" layout))
+        (should-not (string-match-p "essays\\.org" layout))
+        (should-not (string-match-p ":references" layout)))
+      (dolist (text (mapcar #'car sent))
+        (should-not (string-match-p "Essay on launches" text)))
+      (pcase (supertag-summary--read (supertag-summary--file "used") 'panel)
+        (`(:ok ,data) (should (equal (plist-get data :with) '(backlinks))))
+        (outcome (ert-fail outcome))))))
+
+(ert-deftest supertag-summary-revise-keeps-links-unless-asked ()
+  "A revise reply without `with' keeps the links; one with it replaces them."
+  (supertag-summary-test-with-vault
+    (supertag-summary-test--add-links tmp projects)
+    (let ((panel (supertag-summary-test--panel)))
+      (plist-put panel :with '(backlinks))
+      (supertag-summary--accept panel supertag-summary-test--board))
+    (dolist (case '(("{\"keep\": true}" . (backlinks))
+                    ("no json" . (backlinks))
+                    ("{\"keep\": true, \"with\": [\"references\", \"backlinks\"]}"
+                     . (backlinks references))
+                    ("{\"keep\": true, \"with\": \"references\"}" . (backlinks))
+                    ("{\"reading\": null, \"with\": []}" . nil)))
+      (supertag-summary--keep (plist-put (supertag-summary--panel "board") :with '(backlinks)))
+      (cl-letf (((symbol-function 'supertag-summary--plan) supertag-summary-test--plan)
+                ((symbol-function 'supertag-summary--ask)
+                 (lambda (_prompt system callback)
+                   (funcall callback
+                            (if (eq system supertag-summary--plan-system)
+                                (car case)
+                              supertag-summary-test--board)
+                            'completed))))
+        (supertag-summary-revise "board" "change"))
+      (should (equal (plist-get (supertag-summary--panel "board") :with) (cdr case)))
+      (pcase (supertag-summary--read (supertag-summary--file "board") 'panel)
+        (`(:ok ,data) (should (equal (plist-get data :with) (cdr case))))
+        (outcome (ert-fail outcome))))))
+
+(ert-deftest supertag-summary-links-layout-is-checked-with-many-long-links ()
+  "A panel with links is accepted only if it draws many links with long titles."
+  (supertag-summary-test-with-vault
+    (supertag-summary-test--add-links tmp projects)
+    (let ((panel (supertag-summary-test--panel))
+          (joined "(lambda (data width)
+  (mapcar (lambda (entry)
+            `(:type supertag-summary-line
+              :value ,(mapconcat (lambda (link) (plist-get link :title))
+                                 (plist-get entry :backlinks) \", \")))
+          (plist-get data :records)))")
+          (clipped "(lambda (data width)
+  (mapcar (lambda (entry)
+            `(:type supertag-summary-line
+              :value ,(truncate-string-to-width
+                       (format \"%d · %s\" (length (plist-get entry :backlinks))
+                               (mapconcat (lambda (link) (plist-get link :title))
+                                          (plist-get entry :backlinks) \", \"))
+                       (- width 2))))
+          (plist-get data :records)))"))
+      (plist-put panel :with '(backlinks))
+      (supertag-summary--sync panel)
+      (pcase (supertag-summary--check panel joined)
+        (`(:failed ,reason)
+         (should (string-match-p "\\`模拟链接很多、标题很长时，" reason))
+         (should (string-match-p "行超出" reason)))
+        (verdict (ert-fail (list "a layout that cannot draw many links passed" verdict))))
+      (should (equal (supertag-summary--check panel clipped) '(:ok)))
+      ;; Overflowing on the real links, the reason names no title from them.
+      (pcase (supertag-summary--check
+              panel "(lambda (data width)
+  (mapcar (lambda (entry)
+            `(:type supertag-summary-line
+              :value ,(concat (mapconcat (lambda (link) (plist-get link :title))
+                                         (plist-get entry :backlinks) \", \")
+                              (make-string 150 ?x))))
+          (plist-get data :records)))")
+        (`(:failed ,reason)
+         (should (string-prefix-p "宽度 120" reason))
+         (should (string-match-p "不引用" reason))
+         (should-not (string-match-p "Essay on launches\\|xxxx" reason)))
+        (verdict (ert-fail (list "an overwide layout passed" verdict)))))))
 
 (provide 'summary-test)
 ;;; summary-test.el ends here

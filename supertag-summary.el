@@ -2,10 +2,10 @@
 
 ;;; Commentary:
 ;; Commands: supertag-summary-design, supertag-summary-revise,
-;; supertag-summary-open, supertag-summary-component,
+;; supertag-summary-open, supertag-summary-read, supertag-summary-component,
 ;; supertag-summary-components, supertag-summary-component-revise,
 ;; supertag-summary-component-delete.
-;; Dependencies: cl-lib, subr-x, seq, textui, supertag-vault, supertag-node,
+;; Dependencies: cl-lib, subr-x, seq, json, textui, supertag-vault, supertag-node,
 ;; supertag-query, supertag-tag, supertag-services-sync, supertag-service-org,
 ;; supertag-ai, supertag-view-framework,
 ;; supertag-summary-runner; superchat or gptel, optional, to write code.
@@ -18,6 +18,7 @@
 ;;   M-x supertag-summary-design     tag → name → what you want to see
 ;;   M-x supertag-summary-revise     name → what to change
 ;;   M-x supertag-summary-open       name
+;;   M-x supertag-summary-read       name → how a model should read the notes
 ;;   M-x supertag-summary-component  tag → name → what it draws
 ;;   M-x supertag-summary-components every kept component, drawn
 ;;
@@ -29,8 +30,12 @@
 ;; all come from the expanders below.
 ;;
 ;; The records a panel draws come from the Store every time the buffer is
-;; drawn.  No model reads a note: designing a panel sends the title, state
-;; and tags of six records as a sample, and nothing else.
+;; drawn.  Designing a panel sends the title, state and tags of six records
+;; as a sample, and nothing else.  A panel may also have a reading, decided
+;; from the user's sentence when it is designed: when the user clicks its
+;; read button, a model reads the bodies of the notes and writes feedback per
+;; topic, kept as a snapshot the layout draws (see "The reading layer").
+;; Drawing never calls a model.
 ;;
 ;; A panel is kept as NAME.org.summary, a data file that is read and never
 ;; evaluated, so Git can carry it to other machines.
@@ -40,6 +45,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'json)
 (require 'widget)
 (require 'textui)
 (require 'textui-widgets)
@@ -127,6 +133,12 @@ error message and another status."
 
 (defvar supertag-summary--last nil
   "The outcome of the last design or revision, kept for inspection.")
+
+(defvar supertag-summary--reading-runs)
+
+(defconst supertag-summary--reading-question
+  "How the model should read the notes (their bodies are sent): "
+  "What the user is asked for a reading sentence.")
 
 ;;; Files
 
@@ -370,15 +382,86 @@ Archived headings are left out unless `supertag-view-include-archived'."
                 (string-match-p supertag-summary-skip-file-regexp
                                 (or (plist-get node :file) ""))))))
 
+(defun supertag-summary--link-shown-p (node)
+  "Return non-nil when NODE may be listed as a linked note.
+The rules of `supertag-summary--live-p' hold, except that a whole file is a
+note too: an essay may carry its ID at file level."
+  (not (or (and (not supertag-view-include-archived)
+                (supertag-node-archived-p node))
+           (and supertag-summary-skip-file-regexp
+                (string-match-p supertag-summary-skip-file-regexp
+                                (or (plist-get node :file) ""))))))
+
 (defun supertag-summary--node (index ref)
   "Return the node INDEX knows as REF."
   (gethash ref index))
 
-(defun supertag-summary--collect (tag)
+(defconst supertag-summary--with-keys '(backlinks references)
+  "The extra data a panel may declare in `:with', each fetched only when declared.
+`backlinks' are the notes that link to a record, `references' the notes a
+record links to; the names are Node View's.")
+
+(defun supertag-summary--with (value)
+  "Return VALUE as a list of known `:with' keys, in their canonical order."
+  (let ((names (mapcar (lambda (item)
+                         (cond ((symbolp item) item)
+                               ((stringp item) (intern (string-trim item)))))
+                       (and (proper-list-p value) value))))
+    (cl-remove-if-not (lambda (key) (memq key names)) supertag-summary--with-keys)))
+
+(defun supertag-summary--vault-path (file)
+  "Return FILE relative to the synced directory holding it, or its name.
+A user may name where a kind of note lives, such as a directory of essays."
+  (when (stringp file)
+    (let ((full (expand-file-name file)))
+      (or (cl-some (lambda (directory)
+                     (let ((root (file-name-as-directory (expand-file-name directory))))
+                       (and (string-prefix-p root full)
+                            (file-relative-name full root))))
+                   (supertag-sync--effective-directories))
+          (file-name-nondirectory full)))))
+
+(defun supertag-summary--links (id refs direction)
+  "Return the notes linked to node ID in DIRECTION, one entry per note.
+DIRECTION is `:in' for backlinks and `:out' for references.  Every Org link
+counts, named relation links included; notes the panel leaves out (skipped
+files, archived notes) are left out here too.  REFS maps the node IDs of
+this panel to their refs: an entry has `:ref' only when its note is a record
+here, and always `:title', `:tags', `:day' and `:file' (see
+`supertag-summary--vault-path').  Entries are sorted so the
+data, and so the panel's signature, does not change while the links do not."
+  (let ((seen (make-hash-table :test 'equal))
+        entries)
+    (dolist (relation (if (eq direction :in)
+                          (supertag-query-relations-to id :reference)
+                        (supertag-query-relations-from id :reference)))
+      (let* ((other (plist-get relation (if (eq direction :in) :from :to)))
+             (node (and (stringp other) (not (equal other id))
+                        (not (gethash other seen))
+                        (supertag-node-get other))))
+        (when (and node (supertag-summary--link-shown-p node))
+          (puthash other t seen)
+          (let ((day (supertag-summary--node-day node)))
+            (push (list :ref (gethash other refs)
+                        :title (supertag-summary--node-title node)
+                        :tags (mapcar #'supertag-tag--name (plist-get node :tags))
+                        :day (and day (= (length day) 10) day)
+                        :file (supertag-summary--vault-path (plist-get node :file)))
+                  entries)))))
+    (sort entries (lambda (a b)
+                    (let ((day-a (or (plist-get a :day) ""))
+                          (day-b (or (plist-get b :day) "")))
+                      (if (equal day-a day-b)
+                          (string< (plist-get a :title) (plist-get b :title))
+                        (string< day-a day-b)))))))
+
+(defun supertag-summary--collect (tag &optional with)
   "Return (INDEX . DATA) for the notes of TAG and of the tags below it.
 TAG is a Tag ID.  INDEX maps the refs in DATA to nodes.  Nodes are numbered
 in file and position order, so a ref names the same note from one drawing to
-the next as long as no note is added or removed before it."
+the next as long as no note is added or removed before it.
+WITH lists the extra data the panel declared (`supertag-summary--with-keys');
+each record carries a field for it, and nothing else is fetched."
   (let* ((nodes (sort (cl-remove-if-not
                        #'supertag-summary--live-p
                        (supertag-view-api-get-entities
@@ -399,7 +482,13 @@ the next as long as no note is added or removed before it."
                           (let ((ref (format "n%d" (cl-incf number))))
                             (puthash ref node index)
                             (cons ref node)))
-                        nodes)))
+                        nodes))
+         (extras (supertag-summary--with with))
+         (refs (make-hash-table :test 'equal)))
+    (when extras
+      (pcase-dolist (`(,ref . ,node) items)
+        (when-let* ((id (plist-get node :id)))
+          (puthash id ref refs))))
     ;; A node's `:olp' ends with its own title.
     (pcase-dolist (`(,ref . ,node) items)
       (when (member tag (plist-get node :tags))
@@ -418,33 +507,45 @@ the next as long as no note is added or removed before it."
                 (state (plist-get node :todo))
                 (day (supertag-summary--node-day node)))
            (when state (cl-incf (alist-get state states 0 nil #'equal)))
-           (list :ref ref
-                 :title (supertag-summary--node-title node)
-                 :todo state
-                 :priority (when-let* ((priority (plist-get node :priority)))
-                             (format "%s" priority))
-                 :tags (mapcar #'supertag-tag--name (plist-get node :tags))
-                 :root rootp
-                 :owner (and (not rootp) (listp olp)
-                             (cl-loop
-                              for depth from (1- (length olp)) downto 1
-                              thereis (gethash (list (plist-get node :file)
-                                                     (seq-take olp depth))
-                                               roots)))
-                 :day (and day (= (length day) 10) day)
-                 :scheduled (supertag-summary--date (plist-get node :scheduled))
-                 :deadline (supertag-summary--date (plist-get node :deadline))
-                 :props (supertag-summary--props node)
-                 :file (file-name-nondirectory (or (plist-get node :file) "")))))
+           (append
+            (list :ref ref
+                  :title (supertag-summary--node-title node)
+                  :todo state
+                  :priority (when-let* ((priority (plist-get node :priority)))
+                              (format "%s" priority))
+                  :tags (mapcar #'supertag-tag--name (plist-get node :tags))
+                  :root rootp
+                  :owner (and (not rootp) (listp olp)
+                              (cl-loop
+                               for depth from (1- (length olp)) downto 1
+                               thereis (gethash (list (plist-get node :file)
+                                                      (seq-take olp depth))
+                                                roots)))
+                  :day (and day (= (length day) 10) day)
+                  :scheduled (supertag-summary--date (plist-get node :scheduled))
+                  :deadline (supertag-summary--date (plist-get node :deadline))
+                  :props (supertag-summary--props node)
+                  :file (file-name-nondirectory (or (plist-get node :file) "")))
+            (let ((id (plist-get node :id)))
+              (cl-loop for key in extras
+                       collect (intern (format ":%s" key))
+                       collect (and id (supertag-summary--links
+                                        id refs (if (eq key 'backlinks) :in :out))))))))
        items)
       :states (mapcar #'car (cl-sort states #'> :key #'cdr))))))
 
+(defun supertag-summary--panel-data (panel)
+  "Return (INDEX . DATA) for PANEL: its records and, if any, its readings."
+  (pcase-let ((`(,index . ,data) (supertag-summary--collect
+                                  (plist-get panel :tag) (plist-get panel :with))))
+    (cons index
+          (plist-put data :readings (supertag-summary--readings panel index)))))
+
 (defun supertag-summary--sync (panel)
   "Bring the records of PANEL up to date with the Store.
-The data file is rewritten only when the records changed.  Return a
-signature of the records."
-  (pcase-let* ((`(,index . ,data) (supertag-summary--collect
-                                   (plist-get panel :tag)))
+The data file is rewritten only when the records or the readings changed.
+Return a signature of them."
+  (pcase-let* ((`(,index . ,data) (supertag-summary--panel-data panel))
                (print-length nil)
                (print-level nil)
                (text (prin1-to-string data))
@@ -452,6 +553,14 @@ signature of the records."
                (coding-system-for-write 'utf-8))
     (plist-put panel :index index)
     (plist-put panel :total (plist-get data :total))
+    (plist-put panel :read-status
+               (let ((readings (plist-get data :readings)))
+                 (cond ((null readings) 'unread)
+                       ((or (> (or (plist-get readings :pending) 0) 0)
+                            (cl-some (lambda (topic) (plist-get topic :stale))
+                                     (plist-get readings :topics)))
+                        'stale)
+                       (t 'fresh))))
     (unless (and (equal signature (plist-get panel :signature))
                  (file-exists-p (plist-get panel :data-file)))
       (make-directory (file-name-directory (plist-get panel :data-file)) t)
@@ -459,8 +568,35 @@ signature of the records."
       (plist-put panel :signature signature))
     signature))
 
+(defun supertag-summary--link-mask (entry)
+  "Return ENTRY with at most three linked notes each, titles and files as ….
+Those notes mostly sit under other tags, so neither is sent."
+  (let ((copy (copy-sequence entry)))
+    (dolist (key '(:backlinks :references) copy)
+      (when (plist-member copy key)
+        (plist-put copy key
+                   (mapcar (lambda (link)
+                             (plist-put (plist-put (copy-sequence link) :title "…")
+                                        :file "…"))
+                           (seq-take (plist-get copy key) 3)))))))
+
+(defun supertag-summary--describe-links (records)
+  "Return what the model is told about the link fields of RECORDS, or \"\"."
+  (mapconcat
+   (lambda (key)
+     (let ((field (intern (format ":%s" key))))
+       (if (not (cl-some (lambda (entry) (plist-member entry field)) records))
+           ""
+         (let ((counts (mapcar (lambda (entry) (length (plist-get entry field)))
+                               records)))
+           (format "\n%s：%d 条记录有，最多的一条有 %d 篇，一共 %d 篇（同一篇算多次）。"
+                   field (cl-count-if #'cl-plusp counts)
+                   (apply #'max 0 counts) (apply #'+ counts))))))
+   supertag-summary--with-keys ""))
+
 (defun supertag-summary--describe (data)
-  "Return what the model is told about DATA: its size and a sample."
+  "Return what the model is told about DATA: its size and a sample.
+The titles of linked notes are never part of it."
   (let* ((records (plist-get data :records))
          (roots (cl-count-if (lambda (entry) (plist-get entry :root)) records))
          (owned (cl-count-if (lambda (entry) (plist-get entry :owner)) records))
@@ -473,8 +609,8 @@ signature of the records."
          (print-length nil)
          (print-level 4))
     (format "这批记录来自 %s，共 %d 条：%d 条本身带这个标签，%d 条挂在它们下面，\
-%d 条两者都不是。出现过的 TODO 状态（从多到少）：%s；有 %d 条没有状态。%s\n\n\
-%s\n\n前 6 条记录的样子（日期以外的属性值写成 …）：\n%s"
+%d 条两者都不是。出现过的 TODO 状态（从多到少）：%s；有 %d 条没有状态。%s%s\n\n\
+%s\n\n前 6 条记录的样子（日期以外的属性值、链接到的笔记的标题和文件写成 …）：\n%s%s"
             (plist-get data :title) (length records) roots owned
             (- (length records) roots owned)
             (or (plist-get data :states) "没有")
@@ -483,12 +619,36 @@ signature of the records."
                 (format "\n这批记录里 %s 全部是 nil，不要围绕它们排版。"
                         (mapconcat #'symbol-name empty "、"))
               "")
+            (supertag-summary--describe-links records)
             (if properties
                 (concat "这批记录已有的属性：\n" properties)
               "这批记录还没有属性。")
             (mapconcat (lambda (entry)
-                         (prin1-to-string (supertag-summary-property-mask entry)))
-                       (seq-take records 6) "\n"))))
+                         (prin1-to-string
+                          (supertag-summary--link-mask
+                           (supertag-summary-property-mask entry))))
+                       (seq-take records 6) "\n")
+            (supertag-summary--describe-readings (plist-get data :readings)))))
+
+(defun supertag-summary--describe-readings (readings)
+  "Return what the model is told about READINGS, a panel's `:readings'."
+  (if (null readings)
+      "\n\n这块面板的 :readings 是 nil：用户还没让模型读过正文。"
+    (let ((topics (plist-get readings :topics))
+          (print-length nil)
+          (print-level nil))
+      (format "\n\n这块面板有 :readings：%d 个话题，%d 条记录没归堆，读于 %s。第一个话题的样子（反馈截短了）：\n%s"
+              (length topics) (length (plist-get readings :loose))
+              (plist-get readings :time)
+              (if-let* ((topic (car topics)))
+                  (prin1-to-string
+                   (list :name (plist-get topic :name)
+                         :about (plist-get topic :about)
+                         :advice (truncate-string-to-width
+                                  (or (plist-get topic :advice) "") 40 nil nil "…")
+                         :stale (plist-get topic :stale)
+                         :members (seq-take (plist-get topic :members) 3)))
+                "（没有话题）")))))
 
 ;;; Checking what layout code returned
 
@@ -504,7 +664,8 @@ signature of the records."
     (supertag-summary-heat :values :max :cell :layout)
     (supertag-summary-rule :width :layout)
     (supertag-summary-canvas :rows :layout)
-    (supertag-summary-todo :node :width :layout))
+    (supertag-summary-todo :node :width :layout)
+    (supertag-summary-read :layout))
   "The element types layout code may return, each with the properties it takes.")
 
 (defvar supertag-summary--budget nil
@@ -515,6 +676,9 @@ signature of the records."
 
 (defvar supertag-summary--buttoned nil
   "Node IDs that already have a state button in the panel being checked.")
+
+(defvar supertag-summary--cleaning nil
+  "The name of the panel whose elements are being checked.")
 
 (defun supertag-summary--show (value)
   "Return VALUE printed short enough to quote in an error."
@@ -784,6 +948,10 @@ from plain text, so no function and no text property can ride along."
               (cl-incf supertag-summary--unresolved)
               (list :type 'supertag-summary-line :value "" :tone nil
                     :width (+ 4 (min 12 (or width 5)))))))
+         ;; Only the panel travels: the label and what a click sends are
+         ;; decided by the expander, never by layout code.
+         ('supertag-summary-read
+          (list :type type :panel supertag-summary--cleaning))
          ;; A canvas becomes a gapless column of one-line rows, so it nests
          ;; anywhere a TextUI block could not.
          ('supertag-summary-canvas
@@ -1028,6 +1196,34 @@ Its :width counts the label alone; the space on each side comes on top."
                                        (plist-get element :layout))))
                     (list :layout layout))))))
 
+(defun supertag-summary--read-label (panel)
+  "Return the label of the read button of PANEL, always 15 columns.
+One width for every state, so a layout accepted with one fits the others."
+  (truncate-string-to-width
+   (cond
+    ((null panel) "READ")
+    ((gethash (plist-get panel :name) supertag-summary--reading-runs) "READING…")
+    ((eq (plist-get panel :read-status) 'stale) "UPDATE READING")
+    ((eq (plist-get panel :read-status) 'fresh) "READ AGAIN")
+    (t (format "READ %d NOTES" (min 9999 (or (plist-get panel :total) 0)))))
+   15 nil ?\s))
+
+(defun supertag-summary--expand-read (element)
+  "Expand the read button ELEMENT of its panel.
+A click is the user's consent: it sends the panel's reading to the model."
+  (let* ((name (plist-get element :panel))
+         (panel (and name (gethash name supertag-summary--panels))))
+    (if (or (null panel) (plist-get panel :transient))
+        (list (list :type 'supertag-summary-line :tone :mute
+                    :value (format "[ %s ]" (supertag-summary--read-label nil))))
+      (let ((label (supertag-summary--read-label panel)))
+        (list (append (supertag-summary--button
+                       label
+                       (lambda (&rest _) (supertag-summary--read-button name)))
+                      (when-let* ((layout (plist-get element :layout)))
+                        (list :layout layout))))))))
+
+(textui-register-expander 'supertag-summary-read #'supertag-summary--expand-read)
 (textui-register-expander 'supertag-summary-todo #'supertag-summary--expand-todo)
 (textui-register-expander 'supertag-summary-row #'supertag-summary--expand-row)
 (textui-register-expander 'supertag-summary-line #'supertag-summary--expand-line)
@@ -1263,6 +1459,7 @@ See `supertag-summary--field'."
                                         (supertag-summary--splice read)
                                       read))))
                          (supertag-summary--budget 4000)
+                         (supertag-summary--cleaning (plist-get panel :name))
                          (supertag-summary--unresolved 0)
                          (supertag-summary--buttoned nil))
                     (unless (and (proper-list-p frame) frame)
@@ -1330,7 +1527,8 @@ See `supertag-summary--field'."
                    (list :type 'supertag-summary-fill :label status :tone 3)))
        (list :type :flex :direction :column :gap 0
              :children
-             (list (supertag-summary--item
+             (delq nil
+              (list (supertag-summary--item
                     (supertag-summary--pad "YOUR NOTES, AS THEY ARE NOW." width)
                     'supertag-view-panel nil)
                    (supertag-summary--item
@@ -1341,7 +1539,12 @@ See `supertag-summary--field'."
                                   (if (and sentence
                                            (not (string-empty-p sentence)))
                                       sentence
-                                    " ")))))
+                                    " ")))
+                   ;; What a click on the read button will ask the model.
+                   (when-let* ((reading (plist-get panel :reading)))
+                     (list :type :text :wrap 'greedy :align 'left
+                           :value (propertize (concat "READS: " reading)
+                                              'face (supertag-summary--tone-face :mute)))))))
        (list :type :flex :direction :row :gap 2
              :children
              (list (supertag-summary--button
@@ -1376,7 +1579,7 @@ See `supertag-summary--field'."
   "Return a panel named NAME over the Tag ID TAG made from SENTENCE.
 Every key a later `plist-put' sets is present, so the plist changes in place."
   (list :name name :tag tag :sentence sentence :revisions nil :code nil
-        :index nil :total 0 :signature nil :seconds nil
+        :reading nil :with nil :read-status nil :index nil :total 0 :signature nil :seconds nil
         :cache (make-hash-table :test 'equal)
         :data-file (supertag-summary--data-file name)
         :describe nil :problem nil :mtime nil :transient nil))
@@ -1393,6 +1596,9 @@ A file that cannot be used gives a panel that only states the problem."
            (plist-put panel :tag (plist-get data :tag))
            (plist-put panel :sentence (plist-get data :sentence))
            (plist-put panel :revisions (plist-get data :revisions))
+           (plist-put panel :reading (let ((reading (plist-get data :reading)))
+                                       (and (stringp reading) reading)))
+           (plist-put panel :with (supertag-summary--with (plist-get data :with)))
            (plist-put panel :code (string-trim (plist-get data :code))))
           (`(:failed ,reason)
            (plist-put panel :problem
@@ -1419,12 +1625,17 @@ again."
     (let ((file (supertag-summary--file (plist-get panel :name))))
       (supertag-summary--write
        file
-       (list :format 1 :kind 'panel
-             :name (plist-get panel :name)
-             :tag (plist-get panel :tag)
-             :sentence (plist-get panel :sentence)
-             :revisions (plist-get panel :revisions)
-             :code (plist-get panel :code)))
+       (append
+        (list :format 1 :kind 'panel
+              :name (plist-get panel :name)
+              :tag (plist-get panel :tag)
+              :sentence (plist-get panel :sentence)
+              :revisions (plist-get panel :revisions))
+        (when-let* ((reading (plist-get panel :reading)))
+          (list :reading reading))
+        (when-let* ((with (plist-get panel :with)))
+          (list :with with))
+        (list :code (plist-get panel :code))))
       (plist-put panel :mtime (supertag-summary--mtime file)))))
 
 (defun supertag-summary--accept (panel code)
@@ -1519,20 +1730,140 @@ The width is in layout columns, rounded up."
 
 (defun supertag-summary--check (panel code)
   "Return (:ok) when CODE draws PANEL within 120 and 80 columns.
-Otherwise return (:failed TEXT) with a reason the model can act on."
+A panel with a reading is drawn again with `:readings' as it is not now,
+made up when the notes were never read and nil when they were.  A panel
+with links is drawn again with many links of long titles.  Otherwise return
+\(:failed TEXT) with a reason the model can act on."
+  (let* ((reading (plist-get panel :reading))
+         (read (and reading
+                    (plist-get (cdr (supertag-summary--panel-data panel)) :readings)))
+         (button (and reading (null read)))
+         ;; Real data of a panel with links holds titles from other tags.
+         (hide (and (plist-get panel :with) t)))
+    (pcase (supertag-summary--check-widths panel code "" button hide)
+      ((and verdict `(:failed . ,_)) verdict)
+      (_
+       (catch 'verdict
+         (dolist (other
+                  (list
+                   (and reading
+                        (list (lambda (data)
+                                (plist-put data :readings
+                                           (and (null read)
+                                                (supertag-summary--sample-readings data))))
+                              (if read
+                                  ":readings 是 nil（还没读过正文）时，"
+                                "模拟 :readings 有值（读过正文之后）时，")
+                              read hide))
+                   (and (plist-get panel :with)
+                        (list #'supertag-summary--sample-links
+                              "模拟链接很多、标题很长时，"
+                              button nil))))
+           (when other
+             (pcase (apply #'supertag-summary--check-other panel code other)
+               ((and verdict `(:failed . ,_)) (throw 'verdict verdict)))))
+         (list :ok))))))
+
+(defun supertag-summary--check-other (panel code change prefix button hide)
+  "Return the verdict on CODE drawing PANEL's data as CHANGE makes it.
+CHANGE takes the data and returns it changed; PREFIX, BUTTON and HIDE are
+passed to `supertag-summary--check-widths'."
+  (pcase-let* ((`(,index . ,data) (supertag-summary--panel-data panel))
+               (other (copy-sequence panel))
+               (file (make-temp-file "supertag-summary-" nil ".data"))
+               (coding-system-for-write 'utf-8))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (let ((print-length nil) (print-level nil))
+              (prin1 (funcall change data) (current-buffer))))
+          (plist-put other :data-file file)
+          (plist-put other :index index)
+          (supertag-summary--check-widths other code prefix button hide))
+      (delete-file file))))
+
+(defun supertag-summary--sample-links (data)
+  "Return DATA with made-up link fields, to check a layout.
+Every other record has none; the rest have twelve notes with long titles and
+tags, some of them records of the panel."
+  (let* ((records (plist-get data :records))
+         (refs (mapcar (lambda (entry) (plist-get entry :ref)) records))
+         (title (apply #'concat (make-list 6 "一个很长的验收用标题"))))
+    (plist-put
+     data :records
+     (cl-loop
+      for entry in records for number from 0
+      collect
+      (let ((copy (copy-sequence entry)))
+        (dolist (key supertag-summary--with-keys copy)
+          (let ((field (intern (format ":%s" key))))
+            (when (plist-member copy field)
+              (plist-put
+               copy field
+               (and (cl-oddp number)
+                    (cl-loop for slot from 1 to 12
+                             collect (list :ref (and (cl-evenp slot) (nth (% slot (length refs)) refs))
+                                           :title (format "%s%d" title slot)
+                                           :tags '("一个很长的标签名" "another-long-tag-name")
+                                           :day (format "2026-01-%02d" slot)
+                                           :file (format "a/rather/deep/directory/of/notes/file-%d.org" slot)))))))))))))
+
+(defun supertag-summary--has-read-p (elements)
+  "Return non-nil when checked ELEMENTS hold a read button at any depth."
+  (cl-some (lambda (element)
+             (or (eq (plist-get element :type) 'supertag-summary-read)
+                 (supertag-summary--has-read-p (plist-get element :children))))
+           elements))
+
+(defun supertag-summary--sample-readings (data)
+  "Return made-up `:readings' over the records of DATA, to check a layout.
+The topics take the records in turns; the feedback is long placeholder text
+in three paragraphs, and one topic is stale."
+  (let* ((refs (mapcar (lambda (entry) (plist-get entry :ref))
+                       (plist-get data :records)))
+         (count (max 1 (min 4 (/ (length refs) 2))))
+         (topics (make-vector count nil))
+         (paragraph (apply #'concat (make-list 12 "这是一段占位的反馈文字，长度接近真实。"))))
+    (cl-loop for ref in (butlast refs 2) for slot from 0
+             do (push ref (aref topics (% slot count))))
+    (list :instruction "（验收用的模拟）" :time (format-time-string "%Y-%m-%d %H:%M")
+          :pending 0
+          :topics (cl-loop for members across topics for number from 1
+                           collect (list :name (format "话题%d" number)
+                                         :about "验收时模拟的话题，用来检查版式。"
+                                         :advice (mapconcat #'identity
+                                                            (list paragraph paragraph paragraph)
+                                                            "\n\n")
+                                         :stale (= number 1)
+                                         :members (nreverse members)))
+          :loose (last refs 2))))
+
+(defun supertag-summary--check-widths (panel code prefix &optional button hide)
+  "Return (:ok) when CODE draws PANEL within 120 and 80 columns.
+PREFIX opens every reason given back, to name the data that was drawn.
+With BUTTON non-nil the drawing must hold a read button, the only way left
+to start the reading of a panel never read.  With HIDE non-nil a reason
+gives the widths of a line but not its text, which may hold the title of a
+note outside the panel."
   (catch 'verdict
     (dolist (width '(120 80))
       (pcase (supertag-summary--field panel code width)
         (`(:failed ,reason)
-         (throw 'verdict (list :failed (format "宽度 %d：%s" width reason))))
+         (throw 'verdict (list :failed (format "%s宽度 %d：%s" prefix width reason))))
+        ((and `(:ok ,field . ,_)
+              (guard (and button (not (supertag-summary--has-read-p field)))))
+         (throw 'verdict
+                (list :failed
+                      (format "%s宽度 %d：这块面板要读正文，:readings 是 nil 时必须在反馈的位置放 \
+(:type supertag-summary-read) 按钮；用户只有点它，模型才会去读。" prefix width))))
         (`(:ok ,field . ,_)
          (let* ((text (condition-case err
                           (supertag-summary--text panel field width)
                         (error
                          (throw 'verdict
                                 (list :failed
-                                      (format "宽度 %d 时 TextUI 排不出来：%s"
-                                              width
+                                      (format "%s宽度 %d 时 TextUI 排不出来：%s"
+                                              prefix width
                                               (error-message-string err)))))))
                 (wide (cl-sort
                        (cl-remove-if-not
@@ -1542,13 +1873,16 @@ Otherwise return (:failed TEXT) with a reason the model can act on."
            (when wide
              (throw 'verdict
                     (list :failed
-                          (format "宽度 %d 时有 %d 行超出，最宽的一行有 %d 列：「%s」。\
+                          (format "%s宽度 %d 时有 %d 行超出，最宽的一行有 %d 列%s。\
 单行元素不会自动变窄，请给它们更小的 :width，或者少并排几个。"
-                                  width (length wide)
+                                  prefix width (length wide)
                                   (caar wide)
-                                  (truncate-string-to-width
-                                   (string-trim (cdar wide)) 100 nil nil
-                                   "…")))))))))
+                                  (if hide
+                                      "（内容含其他笔记的标题，不引用）"
+                                    (format "：「%s」"
+                                            (truncate-string-to-width
+                                             (string-trim (cdar wide)) 100 nil nil
+                                             "…")))))))))))
     (list :ok)))
 
 ;;; Asking the model
@@ -1559,8 +1893,8 @@ Otherwise return (:failed TEXT) with a reason the model can act on."
   "* 数据
 
 data 是一个属性列表：
-  :title 字符串；:today \"YYYY-MM-DD\"；:total 记录总数；:states 这批记录里出现过的 TODO 状态，从多到少；:records 记录的列表。
-这些记录直接来自笔记库，没有模型读过它们：没有摘要，只有事实。每次打开、每次改完状态，都会用最新的记录重新调用你的函数，\
+  :title 字符串；:today \"YYYY-MM-DD\"；:total 记录总数；:states 这批记录里出现过的 TODO 状态，从多到少；:records 记录的列表；:readings 模型读过正文后写的反馈，或 nil。
+:records 直接来自笔记库，没有模型读过它们：没有摘要，只有事实。每次打开、每次改完状态，都会用最新的记录重新调用你的函数，\
 所以分组、排序、计数都要在函数里从 :records 现算，不能把任何一条记录、任何一个数写死在代码里。
 每条记录是属性列表：
   :ref 字符串，交给链接和状态按钮的 :node
@@ -1574,6 +1908,23 @@ data 是一个属性列表：
   :props 这条记录的属性，((\"属性名\" . 值) …)，见下面的「属性」
   :file 所在的文件名
 任何字段都可能是 nil。数先用 (or x 0)，字符串先用 (or x \"\") 处理。
+
+:readings 是另一层：用户让模型按他的一句话读过这些笔记的正文，归成话题，每个话题写了一段反馈。\
+面板绘制时不会调用模型，所以建议、反思、点评这类要读懂正文才写得出的东西，只能来自 :readings，不能在函数里从标题拼出来。\
+用户的话要这类东西时，两种情况都要写：:readings 有值时显示它；是 nil（还没读过）时，在那个位置放一个 (:type supertag-summary-read) 按钮，\
+用户点它，模型就去读正文，读完面板重画，不要假装已经有了。验收时两种情况都会画一遍。\
+用户的话没要这类东西，就不要提 :readings，也不要放这个按钮。
+:readings 是属性列表：
+  :instruction 用户要模型怎么读的那句话
+  :time 读的时间，\"YYYY-MM-DD HH:MM\"
+  :pending 读过之后新增、修改、删除的记录条数，0 表示没有变化
+  :topics 话题的列表，每个话题是属性列表：
+      :name 话题名；:about 一句话说它谈什么
+      :advice 模型写的反馈，纯文本，可能很长，或 nil。段落之间是空行；:text 会把换行变成空格，\
+要分段就用 (split-string advice \"\n\n+\" t) 每段一个 :text
+      :stale 为 t 表示这个话题的记录在反馈写好之后变过，反馈可能过时
+      :members 这个话题的记录的 :ref 列表
+  :loose 没有归进任何话题的记录的 :ref 列表（新增的、或与别的都不相干的）
 "
   "What a model is told about the data a panel draws.")
 
@@ -1586,7 +1937,7 @@ data 是一个属性列表：
 
 * 元素
 
-每个元素是一个带 :type 的属性列表。只有下面十一种；别的类型、别的属性都会被拒绝。
+每个元素是一个带 :type 的属性列表。只有下面十二种；别的类型、别的属性都会被拒绝。
 
 布局元素：
   (:type :flex :direction :row 或 :column :gap N :padding N :border t :surface t :children (元素 …))
@@ -1610,6 +1961,10 @@ data 是一个属性列表：
   (:type supertag-summary-todo :node REF :width N)
       状态按钮，画成 [ TODO ]：显示这条记录现在的 TODO 状态，没有状态时是 [ - ]。点它可以改状态，改完面板会重画。\
 显示哪个状态由系统决定，永远是最新的，不用也不能由你传。状态文字占 :width 列（默认 5，最多 12，长了截断），整个按钮占 :width + 4 列。
+  (:type supertag-summary-read)
+      读正文的按钮，画成 [ READ 54 NOTES ]，总是占 19 列。点了就让模型按用户的要求读这批笔记的正文、写 :readings。\
+按钮上的字和点了做什么由系统决定（读过之后变成 [ READ AGAIN ]，笔记变过之后是 [ UPDATE READING ]），不用也不能由你传。\
+放在反馈该出现的位置；:readings 有值时也可以放一个，让用户重读。
   (:type supertag-summary-bar :value N :max N :width N)
       比例条，画成 ====----，占 :width 列。
   (:type supertag-summary-heat :values (N …) :max N :cell 1 或 2)
@@ -1850,11 +2205,642 @@ BASE is the request without any report of an earlier failure."
   (or (supertag-view-api-tag-id tag)
       (user-error "No tag named %s" tag)))
 
+;;; The reading layer
+
+;; A panel may have a reading: the user's sentence on how a model should
+;; read the notes, kept in the panel file as `:reading'.  Running it sends
+;; the body of every note to the model in two steps, each cached on its own:
+;;
+;;   1. grouping  the records → topics, each a name, a line on what it is
+;;                about, and its members
+;;   2. feedback  one topic's members, bodies included → the text the
+;;                user's sentence asks for
+;;
+;; Everything is keyed by node ID, never by ref, since refs shift when a note
+;; is added before them.  A record's hash covers its title, day and body; a
+;; topic's key covers the sentence and the hashes of its members.  A topic
+;; whose key no longer matches is stale.  An incremental run regroups only
+;; new and changed records and rewrites only stale topics; the snapshot is
+;; written after every step, so an interrupted run resumes where it stopped.
+;;
+;; The snapshot lives beside the records file, on this machine only.  Drawing
+;; reads it and never calls a model.
+
+(defcustom supertag-summary-reading-group-chars 30000
+  "Most characters of note bodies sent in one grouping request.
+Each record gets an equal share, at most 1200 characters."
+  :type 'integer
+  :group 'supertag-summary)
+
+(defcustom supertag-summary-reading-topic-chars 24000
+  "Most characters of note bodies sent in one feedback request.
+Each record gets an equal share, at most 4000 characters."
+  :type 'integer
+  :group 'supertag-summary)
+
+(defcustom supertag-summary-reading-full-ratio 0.3
+  "Share of changed records above which a full rerun is suggested.
+Assigning many records to old topics lets the topics drift."
+  :type 'number
+  :group 'supertag-summary)
+
+(defvar supertag-summary--reading-runs (make-hash-table :test 'equal)
+  "Panel names whose reading is running now.")
+
+(defun supertag-summary--reading-file (name)
+  "Return the per-machine file holding the reading snapshot of panel NAME."
+  (expand-file-name (concat (secure-hash 'sha1 name) ".reading")
+                    (expand-file-name "summary/" supertag-data-directory)))
+
+(defun supertag-summary--reading-load (name)
+  "Return the reading snapshot of panel NAME, or nil."
+  (let ((file (supertag-summary--reading-file name)))
+    (when (file-exists-p file)
+      (condition-case nil
+          (with-temp-buffer
+            (insert-file-contents file)
+            (let ((data (read (current-buffer))))
+              (and (proper-list-p data) (eql (plist-get data :format) 1)
+                   data)))
+        (error nil)))))
+
+(defun supertag-summary--reading-save (name snapshot)
+  "Write SNAPSHOT as the reading of panel NAME."
+  (let ((file (supertag-summary--reading-file name))
+        (coding-system-for-write 'utf-8)
+        (print-length nil)
+        (print-level nil))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (prin1 snapshot (current-buffer)))))
+
+(defun supertag-summary--body (node)
+  "Return the body text of NODE, trimmed."
+  (string-trim (or (plist-get node :content) "")))
+
+(defun supertag-summary--record-hash (node)
+  "Return the hash of what a reading reads in NODE."
+  (let ((print-length nil) (print-level nil))
+    (secure-hash 'sha1 (prin1-to-string
+                        (list (supertag-summary--node-title node)
+                              (supertag-summary--node-day node)
+                              (supertag-summary--body node))))))
+
+(defun supertag-summary--current-hashes (index)
+  "Return ((ID . HASH) ...) for the nodes of INDEX that have an ID."
+  (let (hashes)
+    (maphash (lambda (_ref node)
+               (when-let* ((id (plist-get node :id)))
+                 (push (cons id (supertag-summary--record-hash node)) hashes)))
+             index)
+    hashes))
+
+(defun supertag-summary--topic-key (instruction members hashes)
+  "Return the key of a topic of MEMBERS read with INSTRUCTION.
+HASHES maps IDs to record hashes; a member missing from it counts as gone."
+  (secure-hash 'sha1
+               (mapconcat #'identity
+                          (cons instruction
+                                (sort (mapcar (lambda (id)
+                                                (or (cdr (assoc id hashes)) "gone"))
+                                              members)
+                                      #'string<))
+                          "\n")))
+
+(defun supertag-summary--topic-stale-p (snapshot topic hashes)
+  "Return non-nil when TOPIC of SNAPSHOT no longer matches HASHES."
+  (or (null (plist-get topic :advice))
+      (not (equal (plist-get topic :key)
+                  (supertag-summary--topic-key
+                   (plist-get snapshot :instruction)
+                   (plist-get topic :members) hashes)))))
+
+(defun supertag-summary--reading-diff (snapshot hashes)
+  "Return (:new IDS :changed IDS :removed IDS) of HASHES against SNAPSHOT."
+  (let ((read (plist-get snapshot :records))
+        new changed removed)
+    (pcase-dolist (`(,id . ,hash) hashes)
+      (let ((old (assoc id read)))
+        (cond ((null old) (push id new))
+              ((not (equal (cdr old) hash)) (push id changed)))))
+    (pcase-dolist (`(,id . ,_) read)
+      (unless (assoc id hashes) (push id removed)))
+    (list :new (nreverse new) :changed (nreverse changed)
+          :removed (nreverse removed))))
+
+(defun supertag-summary--reading-state (panel index)
+  "Return what the reading of PANEL needs against the nodes of INDEX.
+The value is nil when PANEL has no reading sentence.  Otherwise it is a
+plist: :snapshot, :hashes, :diff, :stale (topics that need new feedback),
+:pending (records the diff touches), :full (non-nil when only a full run
+makes sense) and :suggest-full."
+  (when-let* ((instruction (plist-get panel :reading)))
+    (let* ((snapshot (supertag-summary--reading-load (plist-get panel :name)))
+           (hashes (supertag-summary--current-hashes index))
+           (full (or (null snapshot)
+                     (not (equal (plist-get snapshot :instruction) instruction))
+                     (null (plist-get snapshot :topics))))
+           (diff (supertag-summary--reading-diff snapshot hashes))
+           (pending (+ (length (plist-get diff :new))
+                       (length (plist-get diff :changed))
+                       (length (plist-get diff :removed))))
+           (stale (and (not full)
+                       (cl-remove-if-not
+                        (lambda (topic)
+                          (supertag-summary--topic-stale-p snapshot topic hashes))
+                        (plist-get snapshot :topics)))))
+      (list :snapshot snapshot :hashes hashes :diff diff :full full
+            :pending pending :stale stale
+            :suggest-full (or full
+                              (> pending (* supertag-summary-reading-full-ratio
+                                            (max 1 (length hashes)))))))))
+
+(defun supertag-summary--reading-needed-p (state)
+  "Return non-nil when the reading STATE has work to do."
+  (and state
+       (or (plist-get state :full)
+           (> (plist-get state :pending) 0)
+           (plist-get state :stale))))
+
+(defun supertag-summary--readings (panel index)
+  "Return the `:readings' a layout of PANEL sees, refs taken from INDEX.
+Nil when PANEL has no reading or it has never run."
+  (when-let* ((state (supertag-summary--reading-state panel index))
+              (snapshot (plist-get state :snapshot))
+              ((equal (plist-get snapshot :instruction) (plist-get panel :reading))))
+    (let ((refs (make-hash-table :test 'equal))
+          (hashes (plist-get state :hashes))
+          (placed (make-hash-table :test 'equal)))
+      (maphash (lambda (ref node)
+                 (when-let* ((id (plist-get node :id))) (puthash id ref refs)))
+               index)
+      (list
+       :instruction (plist-get snapshot :instruction)
+       :time (plist-get snapshot :time)
+       :pending (plist-get state :pending)
+       :topics
+       (mapcar
+        (lambda (topic)
+          (list :name (plist-get topic :name)
+                :about (plist-get topic :about)
+                :advice (plist-get topic :advice)
+                :stale (and (supertag-summary--topic-stale-p snapshot topic hashes) t)
+                :members (delq nil (mapcar (lambda (id)
+                                             (puthash id t placed)
+                                             (gethash id refs))
+                                           (plist-get topic :members)))))
+        (plist-get snapshot :topics))
+       :loose
+       (let (loose)
+         (maphash (lambda (id ref) (unless (gethash id placed) (push ref loose)))
+                  refs)
+         (sort loose (lambda (a b) (< (string-to-number (substring a 1))
+                                      (string-to-number (substring b 1))))))))))
+
+;;;; Requests
+
+(defun supertag-summary--excerpt (text limit)
+  "Return TEXT cut to LIMIT characters, saying so when cut."
+  (if (> (length text) limit)
+      (concat (substring text 0 (max 0 limit)) "……（后面略）")
+    text))
+
+(defun supertag-summary--reading-record (key node limit)
+  "Return how NODE is shown to the model under KEY, its body cut to LIMIT."
+  (let ((body (supertag-summary--body node)))
+    (format "[%s] %s%s\n%s" key (supertag-summary--node-title node)
+            (if-let* ((day (supertag-summary--node-day node))) (format "（%s）" day) "")
+            (if (string-empty-p body) "（没有正文）"
+              (supertag-summary--excerpt body limit)))))
+
+(defun supertag-summary--parse-json (text)
+  "Return TEXT, a model reply, parsed as JSON into plists, or nil."
+  (with-temp-buffer
+    (insert (supertag-summary--strip-fence text))
+    (goto-char (point-min))
+    ;; Prose before or after the object is ignored.
+    (when (search-forward "{" nil t)
+      (backward-char)
+      (ignore-errors
+        (json-parse-buffer :object-type 'plist :array-type 'list
+                           :null-object nil :false-object nil)))))
+
+(defun supertag-summary--grouping (reply keys topics)
+  "Check REPLY, a grouping, against KEYS and the existing TOPICS.
+KEYS maps the keys shown to the model to node IDs.  Return
+\(:ok UPDATES LOOSE) or (:failed TEXT).  UPDATES is a list of (TOPIC-ID NAME
+ABOUT IDS); TOPIC-ID is nil for a new topic.  A key named twice stays where
+it was named first; a key never named is LOOSE."
+  (let ((data (supertag-summary--parse-json reply))
+        (seen (make-hash-table :test 'equal))
+        updates)
+    (if (not (and (listp data) (plist-member data :topics)
+                  (listp (plist-get data :topics))))
+        (list :failed "回复不是 {\"topics\": [...]} 这样的 JSON")
+      (dolist (entry (plist-get data :topics))
+        (when (listp entry)
+          (let* ((id (plist-get entry :id))
+                 (id (and (stringp id)
+                          (cl-find id topics :key (lambda (topic) (plist-get topic :id))
+                                   :test #'equal)
+                          id))
+                 (name (plist-get entry :name))
+                 (ids (delq nil
+                            (mapcar (lambda (key)
+                                      (when-let* ((node-id (and (stringp key)
+                                                                (cdr (assoc key keys)))))
+                                        (unless (gethash node-id seen)
+                                          (puthash node-id t seen)
+                                          node-id)))
+                                    (and (listp (plist-get entry :members))
+                                         (plist-get entry :members))))))
+            (when (and ids (or id (and (stringp name) (not (string-empty-p name)))))
+              (push (list id (and (stringp name) name)
+                          (and (stringp (plist-get entry :about))
+                               (plist-get entry :about))
+                          ids)
+                    updates)))))
+      ;; With topics to join, leaving every new note out is an answer.
+      (if (and (null updates) (null topics))
+          (list :failed "没有一条记录被分进话题")
+        (list :ok (nreverse updates)
+              (cl-loop for (_ . node-id) in keys
+                       unless (gethash node-id seen) collect node-id))))))
+
+(defun supertag-summary--apply-grouping (snapshot updates loose)
+  "Return SNAPSHOT with UPDATES and LOOSE from `supertag-summary--grouping'."
+  (let ((topics (mapcar #'copy-sequence (plist-get snapshot :topics)))
+        (next (or (plist-get snapshot :next) 1)))
+    (pcase-dolist (`(,id ,name ,about ,ids) updates)
+      (if-let* ((topic (and id (cl-find id topics
+                                        :key (lambda (topic) (plist-get topic :id))
+                                        :test #'equal))))
+          (plist-put topic :members (append (plist-get topic :members) ids))
+        (setq topics
+              (append topics
+                      (list (list :id (format "t%d" next) :name name
+                                  :about (or about "") :members ids
+                                  :key nil :advice nil))))
+        (cl-incf next)))
+    (setq snapshot (plist-put snapshot :topics topics))
+    (setq snapshot (plist-put snapshot :next next))
+    (plist-put snapshot :loose loose)))
+
+(defun supertag-summary--forget (snapshot ids)
+  "Return SNAPSHOT with IDS taken out of every topic; drop emptied topics."
+  (let ((topics (delq nil
+                      (mapcar (lambda (topic)
+                                (let ((members (cl-set-difference
+                                                (plist-get topic :members) ids
+                                                :test #'equal)))
+                                  (when members
+                                    (plist-put (copy-sequence topic)
+                                               :members members))))
+                              (plist-get snapshot :topics)))))
+    (setq snapshot (plist-put snapshot :topics topics))
+    (plist-put snapshot :loose (cl-set-difference (plist-get snapshot :loose) ids
+                                                  :test #'equal))))
+
+(defconst supertag-summary--grouping-system
+  "你在读用户的笔记，要把它们按话题归堆。用户说了他想怎么读这些笔记，归堆要为他的说法服务。\
+每条笔记前面有一个方括号里的编号。只输出一个 JSON 对象，不要解释，不要代码块标记：
+{\"topics\": [{\"id\": \"已有话题的 id，新话题不写\", \"name\": \"话题名，几个字\", \"about\": \"一句话说这个话题在谈什么\", \"members\": [\"编号\", …]}]}
+每条笔记只放进一个话题。和别的笔记都不相干的笔记可以不放。"
+  "System prompt for grouping records into topics.")
+
+(defconst supertag-summary--feedback-system
+  "你在读用户的笔记。下面是同一个话题下的几条笔记，带着日期和正文。按用户的要求，为这个话题写一段文字。\
+只写这段文字本身：纯文本，不要标题、不要 Markdown、不要客套。不要编造笔记里没有的事实；要引用时说是哪一条。"
+  "System prompt for the feedback on one topic.")
+
+(defun supertag-summary--grouping-prompt (instruction snapshot nodes)
+  "Return the grouping request for NODES, ((KEY . NODE) ...), under INSTRUCTION.
+Existing topics of SNAPSHOT are listed so new records can join them."
+  (let ((limit (max 200 (min 1200 (/ supertag-summary-reading-group-chars
+                                     (max 1 (length nodes))))))
+        (topics (plist-get snapshot :topics)))
+    (concat
+     (format "用户想怎么读这些笔记：%s\n\n" instruction)
+     (if topics
+         (concat "已经有这些话题。新笔记属于其中一个时，用它的 id；都不合适就新开一个：\n"
+                 (mapconcat (lambda (topic)
+                              (format "- id %s：%s，%s" (plist-get topic :id)
+                                      (plist-get topic :name) (plist-get topic :about)))
+                            topics "\n")
+                 "\n\n要归堆的笔记：\n\n")
+       "笔记：\n\n")
+     (mapconcat (pcase-lambda (`(,key . ,node))
+                  (supertag-summary--reading-record key node limit))
+                nodes "\n\n"))))
+
+(defun supertag-summary--feedback-prompt (instruction topic nodes)
+  "Return the feedback request for TOPIC, whose notes are NODES, under INSTRUCTION."
+  (let ((limit (max 300 (min 4000 (/ supertag-summary-reading-topic-chars
+                                     (max 1 (length nodes))))))
+        (number 0))
+    (format "用户的要求：%s\n\n话题：%s（%s）\n\n%s"
+            instruction (plist-get topic :name) (plist-get topic :about)
+            (mapconcat (lambda (node)
+                         (supertag-summary--reading-record
+                          (format "%d" (cl-incf number)) node limit))
+                       nodes "\n\n"))))
+
+(defun supertag-summary--reading-refresh (name)
+  "Redraw panel NAME if its buffer is open."
+  (when-let* ((buffer (get-buffer (format "*Supertag Summary: %s*" name))))
+    (with-current-buffer buffer (textui-refresh buffer))))
+
+(defun supertag-summary--reading-done (name text)
+  "End the reading run of panel NAME, saying TEXT."
+  (remhash name supertag-summary--reading-runs)
+  (supertag-summary--reading-refresh name)
+  (message "Supertag summary %s: %s" name text))
+
+(defun supertag-summary--recheck (name)
+  "Check the layout of panel NAME against its readings, now real.
+The layout was accepted on made-up readings; when the real ones cannot be
+drawn, the model is asked to fix it, as a revision would."
+  (when-let* ((panel (supertag-summary--panel name))
+              ((not (plist-get panel :transient)))
+              (code (plist-get panel :code)))
+    (supertag-summary--sync panel)
+    (pcase (supertag-summary--check panel code)
+      (`(:failed ,reason)
+       (let* ((copy (copy-sequence panel))
+              (base (format "这是现在的面板代码：\n%s\n\n模型刚读完正文，:readings 有了真实内容，这段代码画不出来：%s\n\n%s%s%s\n\n输出修改后的完整表达式。"
+                            code reason
+                            (supertag-summary--describe
+                             (cdr (supertag-summary--panel-data copy)))
+                            (supertag-summary--reading-brief (plist-get panel :reading))
+                            (supertag-summary--with-brief (plist-get panel :with)))))
+         (supertag-summary--start name)
+         (message "Supertag summary %s: the layout cannot draw the reading; asking the model to fix it…"
+                  name)
+         (supertag-summary--attempt copy base base 2))))))
+
+(defmacro supertag-summary--reading-guard (name &rest body)
+  "Run BODY; if it signals, end the reading run of panel NAME with the error.
+BODY runs in a model callback, where an error would leave the run marked as
+running."
+  (declare (indent 1))
+  `(condition-case err
+       (progn ,@body)
+     (error (supertag-summary--reading-done
+             ,name (format "reading failed: %s" (error-message-string err))))))
+
+(defun supertag-summary--reading-feedback (name snapshot by-id todo)
+  "Write the feedback of each topic ID in TODO for panel NAME, one by one.
+SNAPSHOT is saved after each topic.  BY-ID maps node IDs to nodes."
+  (if (null todo)
+      (progn
+        (supertag-summary--reading-done name "reading is up to date")
+        (supertag-summary--recheck name))
+    (let* ((topic (cl-find (car todo) (plist-get snapshot :topics)
+                           :key (lambda (topic) (plist-get topic :id)) :test #'equal))
+           ;; Oldest first, so the model sees how the topic moved.
+           (nodes (sort (delq nil (mapcar (lambda (id) (gethash id by-id))
+                                          (plist-get topic :members)))
+                        (lambda (a b)
+                          (string< (or (supertag-summary--node-day a) "")
+                                   (or (supertag-summary--node-day b) "")))))
+           (hashes (plist-get snapshot :records)))
+      (message "Supertag summary %s: reading topic %s (%d left)…"
+               name (plist-get topic :name) (1- (length todo)))
+      (supertag-summary--ask
+       (supertag-summary--feedback-prompt (plist-get snapshot :instruction) topic nodes)
+       supertag-summary--feedback-system
+       (lambda (response status)
+        (supertag-summary--reading-guard name
+         (if (not (eq status 'completed))
+             (supertag-summary--reading-done
+              name (format "reading stopped at topic %s: %s"
+                           (plist-get topic :name) response))
+           (plist-put topic :advice (string-trim (supertag-summary--strip-fence response)))
+           (plist-put topic :key (supertag-summary--topic-key
+                                  (plist-get snapshot :instruction)
+                                  (plist-get topic :members) hashes))
+           (supertag-summary--reading-save name snapshot)
+           (supertag-summary--reading-refresh name)
+           (supertag-summary--reading-feedback name snapshot by-id (cdr todo)))))))))
+
+(defun supertag-summary--reading-group (name snapshot by-id ids tries continue)
+  "Group IDS of panel NAME into SNAPSHOT's topics, then call CONTINUE.
+TRIES is how many more replies may be refused.  BY-ID maps IDs to nodes."
+  (let* ((number 0)
+         (keys (mapcar (lambda (id) (cons (format "r%d" (cl-incf number)) id)) ids))
+         (base (supertag-summary--grouping-prompt
+                (plist-get snapshot :instruction) snapshot
+                (mapcar (lambda (pair) (cons (car pair) (gethash (cdr pair) by-id)))
+                        keys))))
+    (message "Supertag summary %s: sending %d notes to %s, grouping them…"
+             name (length ids) (supertag-summary--provider-name))
+    (cl-labels
+        ((ask (prompt tries)
+           (supertag-summary--ask
+            prompt supertag-summary--grouping-system
+            (lambda (response status)
+             (supertag-summary--reading-guard name
+              (let ((verdict (if (eq status 'completed)
+                                 (supertag-summary--grouping
+                                  response keys (plist-get snapshot :topics))
+                               (list :failed (format "%s" response)))))
+                (cond
+                 ((eq (car verdict) :ok)
+                  (funcall continue
+                           (supertag-summary--apply-grouping
+                            snapshot (nth 1 verdict) (nth 2 verdict))))
+                 ((and (eq status 'completed) (> tries 0))
+                  (ask (format "%s\n\n你上次的回复被拒绝了：%s\n请重新输出完整的 JSON。"
+                               base (cadr verdict))
+                       (1- tries)))
+                 (t (supertag-summary--reading-done
+                     name (format "grouping failed: %s" (cadr verdict)))))))))))
+      (ask base tries))))
+
+(defun supertag-summary--reading-run (panel index full)
+  "Run the reading of PANEL over the nodes of INDEX; all of it when FULL.
+Otherwise regroup only new and changed records and rewrite stale topics."
+  (let* ((name (plist-get panel :name))
+         (instruction (plist-get panel :reading))
+         (state (supertag-summary--reading-state panel index))
+         (hashes (plist-get state :hashes))
+         (diff (plist-get state :diff))
+         (full (or full (plist-get state :full)))
+         (by-id (make-hash-table :test 'equal))
+         (snapshot (if full
+                       (list :format 1 :instruction instruction :next 1
+                             :topics nil :loose nil :records nil)
+                     (copy-sequence (plist-get state :snapshot))))
+         (regroup (if full
+                      (mapcar #'car hashes)
+                    (append (plist-get diff :new) (plist-get diff :changed)))))
+    (when (gethash name supertag-summary--reading-runs)
+      (user-error "The reading of %s is already running" name))
+    (maphash (lambda (_ref node)
+               (when-let* ((id (plist-get node :id))) (puthash id node by-id)))
+             index)
+    (unless full
+      (setq snapshot (supertag-summary--forget
+                      snapshot (append (plist-get diff :changed)
+                                       (plist-get diff :removed)))))
+    (setq snapshot (plist-put snapshot :records hashes))
+    (setq snapshot (plist-put snapshot :time (format-time-string "%Y-%m-%d %H:%M")))
+    (puthash name t supertag-summary--reading-runs)
+    (let ((feedback
+           (lambda (snapshot)
+             (supertag-summary--reading-save name snapshot)
+             (supertag-summary--reading-feedback
+              name snapshot by-id
+              (mapcar (lambda (topic) (plist-get topic :id))
+                      (cl-remove-if-not
+                       (lambda (topic)
+                         (supertag-summary--topic-stale-p snapshot topic hashes))
+                       (plist-get snapshot :topics)))))))
+      (condition-case err
+          (if regroup
+              (supertag-summary--reading-group name snapshot by-id regroup 1 feedback)
+            (funcall feedback snapshot))
+        (error (remhash name supertag-summary--reading-runs)
+               (signal (car err) (cdr err)))))))
+
+(defun supertag-summary--send-question (panel count)
+  "Return the question asking to send COUNT note bodies of PANEL's tag."
+  (format "Send the bodies of %d notes under #%s to %s? "
+          count (supertag-tag--name (plist-get panel :tag))
+          (supertag-summary--provider-name)))
+
+(defun supertag-summary--reading-choose (panel state)
+  "Ask how to bring the reading of PANEL up to date from STATE.
+Return `incremental', `full' or nil."
+  (if (plist-get state :full)
+      (and (yes-or-no-p (format "Panel %s has not been read with its sentence.  %s"
+                                (plist-get panel :name)
+                                (supertag-summary--send-question
+                                 panel (length (plist-get state :hashes)))))
+           'full)
+    (let* ((diff (plist-get state :diff))
+           (summary (format "%d new, %d changed, %d removed; %d topics to rewrite"
+                            (length (plist-get diff :new))
+                            (length (plist-get diff :changed))
+                            (length (plist-get diff :removed))
+                            (length (plist-get state :stale))))
+           (incremental '(?i "incremental" "regroup new and changed notes, rewrite affected topics"))
+           (full '(?f "full" "regroup every note, rewrite every topic"))
+           (later '(?l "later" "show the old feedback")))
+      (pcase (car (read-multiple-choice
+                   (format "Reading of %s is out of date: %s%s" (plist-get panel :name) summary
+                           (if (plist-get state :suggest-full) " (many changes: full rerun suggested)" ""))
+                   (if (plist-get state :suggest-full)
+                       (list full incremental later)
+                     (list incremental full later))))
+        (?i 'incremental)
+        (?f 'full)
+        (_ nil)))))
+
+(defun supertag-summary--provider-name ()
+  "Return a name for what sends the model requests."
+  (let ((provider (ignore-errors (supertag-summary--provider))))
+    (cond ((null provider) "the configured model")
+          ((symbolp provider) (symbol-name provider))
+          (t "your own function"))))
+
+(defun supertag-summary--offer-reading (name)
+  "Ask whether to bring the reading of panel NAME up to date, and run it."
+  (let ((panel (supertag-summary--panel name)))
+    (when (and panel (plist-get panel :reading)
+               (not (plist-get panel :transient))
+               (not (plist-get panel :problem))
+               (supertag-tag-get (plist-get panel :tag))
+               (not (gethash name supertag-summary--reading-runs)))
+      (let* ((index (car (supertag-summary--collect (plist-get panel :tag))))
+             (state (supertag-summary--reading-state panel index)))
+        ;; A panel never read with its sentence shows its read button
+        ;; instead; opening asks only about notes that changed since.
+        (when (and (not (plist-get state :full))
+                   (supertag-summary--reading-needed-p state))
+          (pcase (supertag-summary--reading-choose panel state)
+            ('incremental (supertag-summary--reading-run panel index nil))
+            ('full (supertag-summary--reading-run panel index t))))))))
+
 ;;;###autoload
-(defun supertag-summary-open (name)
-  "Show the summary panel NAME, drawn from the notes as they are now."
+(defun supertag-summary-read (name &optional sentence)
+  "Have the model read the notes of summary panel NAME as SENTENCE says.
+The body of every note under the panel's tag is sent to the model chosen by
+`supertag-summary-provider'.  It groups them into topics and writes one
+piece of feedback per topic; the panel's layout shows them through
+`:readings'.  Without SENTENCE, the panel's kept one is used.  With a prefix
+argument, or when the panel has none, the sentence is asked for."
   (interactive
-   (list (completing-read "Summary panel: " (supertag-summary--names) nil t)))
+   (let* ((name (completing-read "Summary panel: " (supertag-summary--names) nil t))
+          (panel (supertag-summary--panel name))
+          (kept (and panel (plist-get panel :reading))))
+     (list name
+           (if (or current-prefix-arg (not kept))
+               (read-string supertag-summary--reading-question kept)
+             kept))))
+  (let ((panel (or (supertag-summary--panel name)
+                   (user-error "No summary panel named %s" name))))
+    (when (plist-get panel :problem)
+      (user-error "%s" (plist-get panel :problem)))
+    (unless (supertag-tag-get (plist-get panel :tag))
+      (user-error "The tag of panel %s no longer exists" name))
+    (when (gethash name supertag-summary--reading-runs)
+      (user-error "The reading of %s is already running" name))
+    (let ((sentence (string-trim (or sentence (plist-get panel :reading) ""))))
+      (when (string-empty-p sentence)
+        (user-error "Say how the model should read the notes"))
+      (let* ((index (car (supertag-summary--collect (plist-get panel :tag))))
+             (changed (not (equal sentence (plist-get panel :reading))))
+             (unread (plist-get (supertag-summary--reading-state panel index) :full)))
+        (when (and (or changed unread)
+                   (not (yes-or-no-p
+                         (supertag-summary--send-question
+                          panel (hash-table-count index)))))
+          (user-error "Nothing was sent"))
+        (when changed
+          (plist-put panel :reading sentence)
+          (supertag-summary--keep panel))
+        (supertag-summary--read-start panel index t)))))
+
+(defun supertag-summary--read-start (panel index again)
+  "Bring the reading of PANEL over the nodes of INDEX up to date.
+When it already is, read everything again; with AGAIN non-nil, ask first."
+  (let ((state (supertag-summary--reading-state panel index)))
+    (cond
+     ((plist-get state :full) (supertag-summary--reading-run panel index t))
+     ((supertag-summary--reading-needed-p state)
+      (pcase (supertag-summary--reading-choose panel state)
+        ('incremental (supertag-summary--reading-run panel index nil))
+        ('full (supertag-summary--reading-run panel index t))))
+     ((or (not again)
+          (yes-or-no-p (format "The reading of %s is up to date.  Read everything again? "
+                               (plist-get panel :name))))
+      (supertag-summary--reading-run panel index t)))))
+
+(defun supertag-summary--read-button (name)
+  "Read the notes of panel NAME, as its read button was clicked.
+The click is the consent to send: the button names how many notes it reads.
+A panel kept before it had a reading sentence asks for one."
+  (let ((panel (or (supertag-summary--panel name)
+                   (user-error "No summary panel named %s" name))))
+    (cond
+     ((gethash name supertag-summary--reading-runs)
+      (message "Supertag summary %s: the reading is already running" name))
+     ((not (plist-get panel :reading))
+      (supertag-summary-read name (read-string supertag-summary--reading-question)))
+     ((not (supertag-tag-get (plist-get panel :tag)))
+      (user-error "The tag of panel %s no longer exists" name))
+     (t
+      (supertag-summary--read-start
+       panel (car (supertag-summary--collect (plist-get panel :tag))) nil)
+      (supertag-summary--reading-refresh name)))))
+
+;;;###autoload
+(defun supertag-summary-open (name &optional offer)
+  "Show the summary panel NAME, drawn from the notes as they are now.
+When OFFER is non-nil, as it is interactively, and the panel's reading is out
+of date, ask whether to bring it up to date."
+  (interactive
+   (list (completing-read "Summary panel: " (supertag-summary--names) nil t) t))
   (unless (supertag-summary--panel name)
     (user-error "No summary panel named %s" name))
   (let* ((buffer-name (format "*Supertag Summary: %s*" name))
@@ -1866,7 +2852,91 @@ BASE is the request without any report of an earlier failure."
     (with-current-buffer buffer
       (supertag-summary--enforce-no-wrap)
       (supertag-view-apply-palette-locally supertag-summary-palette))
+    (when offer (supertag-summary--offer-reading name))
     buffer))
+
+;;;; Deciding whether a panel reads
+
+(defconst supertag-summary--plan-system
+  "你判断一块笔记面板要不要让模型读笔记的正文。面板本身是一段代码，只能从标题、状态、日期、属性算出东西：\
+计数、列表、分布、进度、日期这些不用读正文。建议、点评、反思、总结、提炼观点、按意思归纳话题这些，要读懂正文才写得出，就要读。\
+要读时，写一句给读正文的模型的要求：怎么把笔记归成话题，每个话题写什么，用什么口吻，多长。用用户的语言写。\
+你还判断面板要不要笔记之间的链接，默认不要，只有用户的话涉及引用、被谁用过、出处、关联时才要：\
+\"backlinks\" 是哪些笔记链接到这一条，\"references\" 是这一条链接到哪些笔记。\
+只输出一个 JSON 对象，不要解释，不要代码块标记：{\"reading\": \"这句要求\" 或 null, \"with\": [要的链接，可以是空列表]}。"
+  "System prompt deciding whether a panel reads bodies and which links it gets.")
+
+(defun supertag-summary--plan (name prompt kept callback)
+  "Ask whether panel NAME reads note bodies and which links it gets.
+PROMPT describes the panel.  KEPT is nil when the panel is designed, and on a
+revise the plan the panel has now, a plist of `:reading' (the sentence, or
+nil) and `:with' (see `supertag-summary--with'); each part stands when the
+reply leaves it out, and both stand when the reply cannot be used.  Call
+CALLBACK with the new plan.  Only PROMPT is sent, never a note."
+  (let ((revising (and kept t)))
+    (supertag-summary--ask
+     (concat prompt
+             (if revising
+                 "\n\n修改意见不涉及读法，就输出 {\"keep\": true}；要改读法，输出改过的整句；要求不再读，输出 {\"reading\": null}。\
+修改意见不涉及链接，就不要写 \"with\"；要改，写出改过后的完整列表。"
+               ""))
+     supertag-summary--plan-system
+     (lambda (response status)
+       (let* ((reply (and (eq status 'completed)
+                          (supertag-summary--parse-json response)))
+              (reading (and reply (plist-get reply :reading)))
+              (old (plist-get kept :reading)))
+         (unless (or (plist-get reply :keep) (plist-member reply :reading))
+           (message "Supertag summary %s: could not tell whether it reads notes; kept as it was"
+                    name))
+         (funcall
+          callback
+          (list
+           :reading
+           ;; The readings drawn belong to the exact sentence they were
+           ;; read with, so a sentence merely echoed back is kept as is.
+           (cond ((plist-get reply :keep) old)
+                 ((not (plist-member reply :reading)) old)
+                 ((and old (stringp reading)
+                       (equal (split-string reading) (split-string old)))
+                  old)
+                 ((and (stringp reading)
+                       (not (string-empty-p (string-trim reading))))
+                  (string-trim reading))
+                 (t nil))
+           :with
+           ;; A `with' that is not a list is read as left out.
+           (if (and (plist-member reply :with) (listp (plist-get reply :with)))
+               (supertag-summary--with (plist-get reply :with))
+             (plist-get kept :with)))))))))
+
+(defun supertag-summary--reading-brief (reading)
+  "Return what a layout model is told about the panel's READING sentence."
+  (if reading
+      (format "\n\n这块面板会让模型读正文，读法是：%s\n反馈只能来自 :readings。\
+:readings 是 nil 时，在反馈的位置放 (:type supertag-summary-read) 按钮。" reading)
+    "\n\n这块面板不读正文：不要用 :readings，也不要放 supertag-summary-read 按钮。"))
+
+(defun supertag-summary--with-brief (with)
+  "Return what a layout model is told about the links WITH declares."
+  (if (null with)
+      ""
+    (concat
+     "\n\n这块面板的每条记录多了链接字段，每个都是列表，可能是 nil：\n"
+     (mapconcat
+      (lambda (key)
+        (format "  :%s %s" key
+                (if (eq key 'backlinks)
+                    "链接到这条记录的笔记（谁引用了它）"
+                  "这条记录链接到的笔记（它引用了谁）")))
+      with "\n")
+     "\n列表里每一项是属性列表，一篇笔记一项：
+  :ref 那篇笔记也在这块面板里时是它的 :ref，可以交给链接；不在时是 nil，这时只能显示文字，不能做成链接
+  :title 标题；:tags 标签名的列表；:day 日期 \"YYYY-MM-DD\" 或 nil，取法和记录的 :day 一样
+  :file 所在文件相对笔记库的路径，如 \"essays/launch.org\"；不在笔记库里时只有文件名。样本里它和 :title 一样写成 …
+用户按种类说链接（比如「长文」「文章」）时，照他的话用 :tags 或 :file 来认：他说标签就看 :tags，说目录或文件就看 :file。\
+他没说怎么认，就不要猜，把所有链接一起算。
+链接到的笔记大多在别的标签下，标题可能很长，数量也可能很多，显示时要截断、限量。验收时会用很长、很多的链接画一遍。")))
 
 ;;;###autoload
 (defun supertag-summary-design (tag name sentence)
@@ -1894,9 +2964,22 @@ the model except the title, state and tags of six records, as a sample."
       (plist-put panel :describe (supertag-summary--describe data))
       (supertag-summary--start name)
       (message "Supertag summary %s: asking the model…" name)
-      (let ((base (format "用户的话：%s\n\n%s" sentence
-                          (plist-get panel :describe))))
-        (supertag-summary--attempt panel base base 2)))))
+      (supertag-summary--plan
+       name (format "用户为这块面板说：%s" sentence) nil
+       (lambda (plan)
+         (plist-put panel :reading (plist-get plan :reading))
+         (plist-put panel :with (plist-get plan :with))
+         ;; The links are fetched only now that the panel declares them.
+         (when (plist-get panel :with)
+           (supertag-summary--sync panel)
+           (plist-put panel :describe
+                      (supertag-summary--describe
+                       (cdr (supertag-summary--panel-data panel)))))
+         (let ((base (format "用户的话：%s\n\n%s%s%s" sentence
+                             (plist-get panel :describe)
+                             (supertag-summary--reading-brief (plist-get plan :reading))
+                             (supertag-summary--with-brief (plist-get plan :with)))))
+           (supertag-summary--attempt panel base base 2)))))))
 
 ;;;###autoload
 (defun supertag-summary-revise (name feedback)
@@ -1910,19 +2993,35 @@ the model except the title, state and tags of six records, as a sample."
       (user-error "%s" (plist-get current :problem)))
     (when (string-empty-p (string-trim feedback))
       (user-error "Say what to change"))
-    (let* ((panel (copy-sequence current))
-           (describe (progn
-                       (supertag-summary--sync panel)
-                       (supertag-summary--describe
-                        (cdr (supertag-summary--collect
-                              (plist-get panel :tag))))))
-           (base (format "这是现在的面板代码：\n%s\n\n用户看了面板，要求修改：%s\n\n%s\n\n输出修改后的完整表达式。"
-                         (plist-get current :code) feedback describe)))
+    (let ((panel (copy-sequence current))
+          (kept (plist-get current :reading))
+          (with (plist-get current :with)))
       (setq panel (plist-put panel :revisions
                              (cons feedback (plist-get current :revisions))))
       (supertag-summary--start name)
       (message "Supertag summary %s: asking the model…" name)
-      (supertag-summary--attempt panel base base 2))))
+      (supertag-summary--plan
+       name
+       (format "这块面板原来的要求：%s\n现在的读法：%s\n现在的链接：%s\n用户看了面板，要求修改：%s"
+               (or (plist-get current :sentence) "")
+               (or kept "无（这块面板不读正文）")
+               (if with (mapconcat #'symbol-name with "、") "无")
+               feedback)
+       (list :reading kept :with with)
+       (lambda (plan)
+         (plist-put panel :reading (plist-get plan :reading))
+         (plist-put panel :with (plist-get plan :with))
+         ;; The readings are drawn only while the sentence they were read
+         ;; with is the panel's, so describe them after it is settled.
+         (let* ((describe (progn
+                            (supertag-summary--sync panel)
+                            (supertag-summary--describe
+                             (cdr (supertag-summary--panel-data panel)))))
+                (base (format "这是现在的面板代码：\n%s\n\n用户看了面板，要求修改：%s\n\n%s%s%s\n\n输出修改后的完整表达式。"
+                              (plist-get current :code) feedback describe
+                              (supertag-summary--reading-brief (plist-get plan :reading))
+                              (supertag-summary--with-brief (plist-get plan :with)))))
+           (supertag-summary--attempt panel base base 2)))))))
 
 ;;; Components written by the model
 

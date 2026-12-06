@@ -108,6 +108,8 @@ a user needed them. So an agent declares the fields its actions write.
 
 ## 6. Actions
 
+- These rules bind actions the model defines as data. Built-in and
+  user-registered actions follow `actions.md` (agreed, not built).
 - **Enforced.** An action writes one field on the node at point and nothing
   else. Its value is `today`, `created`, `choose` (the user picks one of the
   field's values), `ask` (the user types one), or a fixed value among the
@@ -179,7 +181,8 @@ a user needed them. So an agent declares the fields its actions write.
 
 ## 9. Decided against
 
-- **An action that creates a note.** Notes are only ever written in Org
+- **An action that creates a note**, among those a model defines (built-in
+  and registered actions: see `actions.md` §7). Notes are only ever written in Org
   text; a note enters a Stream when the user tags it there. The Stream is
   a view of the text, never a place notes come from. The text is the only
   truth, so an agent only changes properties of notes that already exist.

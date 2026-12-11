@@ -28,8 +28,7 @@
        (insert supertag-tag-rename-record--text)
        (save-buffer))
      (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
-     (let ((supertag--view-configs (make-hash-table :test 'eq))
-           (supertag-query-saved nil))
+     (let ((supertag--view-configs (make-hash-table :test 'eq)))
        (unwind-protect
            (progn ,@body)
          (when (get-buffer "*Supertag Tag Change*")
@@ -130,13 +129,11 @@ CONDITION is an optional rule condition.  Return the rule ID."
                         (supertag-view-config-register (list :id 'rename-record
                                                              :valid-for (list id)))
                         'rename-record)))
-      (setq supertag-query-saved (list (cons "id-query" (format "(tag \"%s\")" id))))
       (should (equal id (supertag-tag-rename-record--rename id "new")))
       (should (equal (list :on-tag-added id)
                      (plist-get (supertag-tag-rename-record--rule-by-id rule) :trigger)))
       (should (equal (list id)
-                     (plist-get (supertag-view-config-get view) :valid-for)))
-      (should (equal (format "(tag \"%s\")" id) (cdr (assoc "id-query" supertag-query-saved)))))))
+                     (plist-get (supertag-view-config-get view) :valid-for))))))
 
 ;;; --- Legacy Tag: ID equals the old name ----------------------------------
 
@@ -156,7 +153,6 @@ CONDITION is an optional rule condition.  Return the rule ID."
           (rule (supertag-tag-rename-record--rule "legacy rule" "legacy")))
       (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
       (should (= 2 (length (supertag-find-nodes-by-tag "legacy"))))
-      (setq supertag-query-saved (list (cons "legacy-query" "(tag \"legacy\")")))
       (require 'supertag-view-framework)
       (supertag-view-config-register (list :id 'legacy-view :valid-for (list "legacy")))
       (let ((new-id (supertag-tag-rename-record--rename "legacy" "renamed")))
@@ -172,8 +168,6 @@ CONDITION is an optional rule condition.  Return the rule ID."
         (should (equal (list new-id) (supertag-tag-parents child)))
         (should (equal (list :on-tag-added new-id)
                        (plist-get (supertag-tag-rename-record--rule-by-id rule) :trigger)))
-        (should (equal (format "(tag \"%s\")" new-id)
-                       (cdr (assoc "legacy-query" supertag-query-saved))))
         (should (equal (list new-id)
                        (plist-get (supertag-view-config-get 'legacy-view) :valid-for)))
         (let ((disk (supertag-document-test-disk file)))
@@ -197,7 +191,6 @@ CONDITION is an optional rule condition.  Return the rule ID."
            preview)
       (supertag-tag-update target (lambda (tag) (plist-put tag :description "Target one")))
       (supertag-tag-add-parent target parent)
-      (setq supertag-query-saved (list (cons "source-query" (format "(tag \"%s\")" source))))
       (require 'supertag-view-framework)
       (supertag-view-config-register (list :id 'merge-view :valid-for (list source)))
       (should (equal target
@@ -216,8 +209,6 @@ CONDITION is an optional rule condition.  Return the rule ID."
       (should (equal (list target) (supertag-tag-parents child)))
       (should (equal (list :on-tag-added target)
                      (plist-get (supertag-tag-rename-record--rule-by-id rule) :trigger)))
-      (should (equal (format "(tag \"%s\")" target)
-                     (cdr (assoc "source-query" supertag-query-saved))))
       (should (equal (list target)
                      (plist-get (supertag-view-config-get 'merge-view) :valid-for)))
       (dolist (node-id '("file-node" "hashed"))
@@ -329,13 +320,11 @@ CONDITION is an optional rule condition.  Return the rule ID."
 ;;; --- The preview lists the record and its references ----------------------
 
 (ert-deftest supertag-tag-rename-record-preview-lists-references ()
-  "The preview names the record, child Tags, rules, queries and query blocks."
+  "The preview names the record, child Tags, rules, views and query blocks."
   (supertag-tag-rename-record--vault
     (let* ((ids (supertag-tag-rename-record--create-old))
            (id (nth 0 ids)))
       (supertag-tag-rename-record--rule "preview rule" id)
-      (setq supertag-query-saved
-            (list (cons "preview-query" (format "(tag \"%s\")" id))))
       (require 'supertag-view-framework)
       (supertag-view-config-register (list :id 'preview-view :valid-for (list id)))
       (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
@@ -346,7 +335,6 @@ CONDITION is an optional rule condition.  Return the rule ID."
           (should (string-match-p "carries over" text))
           (should (string-match-p "child Tags (1): child" text))
           (should (string-match-p "preview rule" text))
-          (should (string-match-p "saved queries (1): preview-query" text))
           (should (string-match-p "view configs (1)" text))
           ;; The query block is a change, listed with its file and line.
           (should (string-match-p "1 query block(s)" text))
@@ -416,8 +404,7 @@ CONDITION is an optional rule condition.  Return the rule ID."
        (insert ,text)
        (save-buffer))
      (should (eq 'complete (plist-get (supertag-reindex-org) :status)))
-     (let ((supertag--view-configs (make-hash-table :test 'eq))
-           (supertag-query-saved nil))
+     (let ((supertag--view-configs (make-hash-table :test 'eq)))
        (unwind-protect
            (progn ,@body)
          (when (get-buffer "*Supertag Tag Change*")

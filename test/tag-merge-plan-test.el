@@ -73,7 +73,6 @@
                 files)
         ;; Canonical values compare contents, not hash-table object identity.
         (supertag--persistence--canonicalize-value supertag--store)
-        (copy-tree supertag-query-saved)
         (supertag--persistence--canonicalize-value supertag--view-configs)))
 
 (defmacro supertag-merge-plan-test--with-files (operation &rest body)
@@ -85,8 +84,6 @@
             (second-source (or (cadr sources) (car sources)))
             (files (list (expand-file-name "one.org" tmp)
                          (expand-file-name "two.org" tmp)))
-            (supertag-query-saved
-             (list (cons "retained" (prin1-to-string (cons 'has-any-tag sources)))))
             (supertag--view-configs (make-hash-table :test 'eq))
             (org-mode-hook nil) (find-file-hook nil) (after-save-hook nil)
             (org-id-locations-file (expand-file-name "ids" tmp))
@@ -135,8 +132,6 @@
     (should (equal '("child") (supertag-query-tag-children "new"))))
   (dolist (id '("merge-node-1" "merge-node-2"))
     (should (equal targets (plist-get (supertag-node-get id) :tags))))
-  (should (equal (cons 'has-any-tag targets)
-                 (read (cdr (assoc "retained" supertag-query-saved)))))
   (should (equal "new" (plist-get (gethash 'retained supertag--view-configs) :tag)))
   (should (equal targets (plist-get (gethash 'retained supertag--view-configs) :tags)))
   (dolist (file files)

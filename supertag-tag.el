@@ -1041,7 +1041,6 @@ Returns the total number of instances renamed."
 
 ;;; Tag merge and namespace rename
 
-(defvar supertag-query-saved nil)
 (defvar supertag--view-configs (make-hash-table :test 'eq))
 
 (defconst supertag-tag-merge--missing (make-symbol "supertag-tag-merge-missing"))
@@ -1166,36 +1165,6 @@ Returns the total number of instances renamed."
               (supertag-tag-merge--rewrite-structured item source-ids target-id))
             form))))
 
-(defun supertag-tag-merge--string-mentions-source-p (string source-ids)
-  "Return non-nil when STRING mentions one of SOURCE-IDS."
-  (cl-some (lambda (source)
-             (string-match-p (regexp-quote source) string))
-           source-ids))
-
-(defun supertag-tag-merge--saved-query-changes (source-ids target-id)
-  "Return saved-query updates and warnings for SOURCE-IDS and TARGET-ID."
-  (let (updates warnings)
-    (when (boundp 'supertag-query-saved)
-      (dolist (entry supertag-query-saved)
-        (let ((name (car entry)) (text (cdr entry)))
-          (when (and (stringp text)
-                     (supertag-tag-merge--string-mentions-source-p text source-ids))
-            (condition-case err
-                (pcase-let* ((`(,form . ,end) (read-from-string text))
-                             (tail (substring text end))
-                             (rewritten (supertag-tag-merge--rewrite-structured
-                                         form source-ids target-id)))
-                  (if (not (string-match-p "\\`[[:space:]]*\\'" tail))
-                      (push (list :kind :free-text-query :name name :text text) warnings)
-                    (unless (equal form rewritten)
-                      (push (list :name name :old text :new (prin1-to-string rewritten))
-                            updates))))
-              (error
-               (push (list :kind :free-text-query :name name :text text
-                           :error (error-message-string err))
-                     warnings)))))))
-    (cons (nreverse updates) (nreverse warnings))))
-
 (defun supertag-tag-merge-plan (tag-ids target-id)
   "Build and return a tag merge plan without mutating data.
 TAG-IDS are the tags participating in the merge.  TARGET-ID may name one
@@ -1235,22 +1204,18 @@ of them, another existing tag, or a new tag."
                   (supertag-tag-merge--canonical-token target)
                 target-name)))
 
-        (pcase-let* ((`(,query-updates . ,query-warnings)
-                       (supertag-tag-merge--saved-query-changes source-ids target)))
-          (list :participants participants
-                :source-ids source-ids
-                :target-id target
-                :target-name canonical-target-name
-                :target-token target-token
-                :target-exists-p target-exists-p
-                :nodes nodes
-                :files files
-                :file-token-rewrites
-                (supertag-tag-merge--file-token-rewrites
-                 nodes source-ids target-token)
-                :saved-query-updates query-updates
-                :conflicts (supertag-tag-merge--file-conflicts nodes)
-                :warnings query-warnings))))))
+        (list :participants participants
+              :source-ids source-ids
+              :target-id target
+              :target-name canonical-target-name
+              :target-token target-token
+              :target-exists-p target-exists-p
+              :nodes nodes
+              :files files
+              :file-token-rewrites
+              (supertag-tag-merge--file-token-rewrites
+               nodes source-ids target-token)
+              :conflicts (supertag-tag-merge--file-conflicts nodes))))))
 
 (defun supertag-tag-merge--rewrite-node-tags (tags source-ids target-id)
   "Replace SOURCE-IDS in TAGS with TARGET-ID and deduplicate."
@@ -1357,16 +1322,6 @@ of them, another existing tag, or a new tag."
                 supertag--view-configs))
      supertag--view-configs)))
 
-(defun supertag-tag-merge--apply-query-updates (updates)
-  "Apply saved query UPDATES, rejecting stale source text."
-  (when (and updates (boundp 'supertag-query-saved))
-    (dolist (update updates)
-      (let* ((name (plist-get update :name))
-             (cell (assoc name supertag-query-saved)))
-        (unless (and cell (equal (cdr cell) (plist-get update :old)))
-          (error "Saved query '%s' changed after merge preview" name))
-        (setcdr cell (plist-get update :new))))))
-
 (defun supertag-tag-merge--snapshot-files (files)
   "Copy FILES to a temporary recovery directory."
   (when files
@@ -1418,8 +1373,6 @@ are restored from snapshots if any later step fails."
            (length (plist-get plan :conflicts))))
   (let* ((fresh-file-conflicts
           (supertag-tag-merge--file-conflicts (plist-get plan :nodes)))
-         (query-before (and (boundp 'supertag-query-saved)
-                            (copy-tree supertag-query-saved)))
          (views-before (supertag-tag-merge--copy-view-configs))
          (snapshot nil)
          (keep-snapshot nil))
@@ -1443,8 +1396,6 @@ are restored from snapshots if any later step fails."
                       (plist-get plan :source-ids) (plist-get plan :target-id))
                      (supertag-tag-merge--rewrite-view-configs
                       (plist-get plan :source-ids) (plist-get plan :target-id))
-                     (supertag-tag-merge--apply-query-updates
-                      (plist-get plan :saved-query-updates))
                      (let ((count (supertag-tag-merge--rewrite-files plan)))
                        ;; A cache/index failure is still a merge failure, so keep
                        ;; it inside the store transaction and restore the files.
@@ -1454,8 +1405,7 @@ are restored from snapshots if any later step fails."
                     :target-id (plist-get plan :target-id)
                     :source-ids (plist-get plan :source-ids)
                     :node-count (length (plist-get plan :nodes))
-                    :file-change-count file-changes
-                    :warnings (plist-get plan :warnings)))
+                    :file-change-count file-changes))
           (error
            (let (restore-error)
              (when snapshot
@@ -1464,8 +1414,6 @@ are restored from snapshots if any later step fails."
                  (error
                   (setq restore-error file-error)
                   (setq keep-snapshot t))))
-             (when (boundp 'supertag-query-saved)
-               (setq supertag-query-saved query-before))
              (when (and (boundp 'supertag--view-configs) views-before)
                (setq supertag--view-configs views-before))
              (ignore-errors (supertag-tag-merge--rebuild-derived-state))
@@ -1551,38 +1499,6 @@ are restored from snapshots if any later step fails."
        (supertag-tag-rename--rewrite-structured item mapping))
      form))))
 
-(defun supertag-tag-rename--saved-query-changes (mapping)
-  "Return (UPDATES . CONFLICTS) for saved queries touched by MAPPING."
-  (let ((sources (mapcar #'car mapping))
-        updates conflicts)
-    (when (boundp 'supertag-query-saved)
-      (dolist (entry supertag-query-saved)
-        (let ((name (car entry))
-              (text (cdr entry)))
-          (when (and (stringp text)
-                     (supertag-tag-merge--string-mentions-source-p
-                      text sources))
-            (condition-case err
-                (pcase-let* ((`(,form . ,end) (read-from-string text))
-                             (tail (substring text end))
-                             (rewritten
-                              (supertag-tag-rename--rewrite-structured
-                               form mapping)))
-                  (if (string-match-p "\\`[[:space:]]*\\'" tail)
-                      (unless (equal form rewritten)
-                        (push (list :name name :old text
-                                    :new (prin1-to-string rewritten))
-                              updates))
-                    (push (list :kind :free-text-query
-                                :name name :text text)
-                          conflicts)))
-              (error
-               (push (list :kind :invalid-saved-query
-                           :name name :text text
-                           :error (error-message-string err))
-                     conflicts)))))))
-    (cons (nreverse updates) (nreverse conflicts))))
-
 (cl-defun supertag-tag-rename-plan (old-id new-id)
   "Build a conflict-checked rekey plan for OLD-ID as NEW-ID."
   (let* ((old (supertag-sanitize-tag-name old-id))
@@ -1604,19 +1520,15 @@ are restored from snapshots if any later step fails."
            (files
             (supertag-tag-merge--unique
              (mapcar (lambda (node) (plist-get node :file))
-                     file-backed-nodes)))
-           (query-result
-            (supertag-tag-rename--saved-query-changes mapping)))
+                     file-backed-nodes))))
       (list :old-id old
             :target-id new
             :mapping mapping
             :nodes nodes
             :files files
-            :saved-query-updates (car query-result)
             :conflicts
             (append collision-conflicts
-                    (supertag-tag-merge--file-conflicts file-backed-nodes)
-                    (cdr query-result))))))
+                    (supertag-tag-merge--file-conflicts file-backed-nodes))))))
 
 (defun supertag-tag-rename--rewrite-tags (mapping)
   "Rekey tag entities using MAPPING."
@@ -1742,8 +1654,6 @@ are restored from snapshots if any later step fails."
                  (plist-get plan :nodes)))))
     (error "Tag rename file preflight failed: %S" fresh-conflicts))
   (let* ((mapping (plist-get plan :mapping))
-         (query-before (and (boundp 'supertag-query-saved)
-                            (copy-tree supertag-query-saved)))
          (views-before (supertag-tag-merge--copy-view-configs))
          (snapshot (supertag-tag-merge--snapshot-files
                     (plist-get plan :files)))
@@ -1759,8 +1669,6 @@ are restored from snapshots if any later step fails."
 
                      (supertag-tag-rename--rewrite-store-configs mapping)
                      (supertag-tag-rename--rewrite-view-configs mapping)
-                     (supertag-tag-merge--apply-query-updates
-                      (plist-get plan :saved-query-updates))
                      (let ((count
                             (supertag-tag-rename--rewrite-files plan)))
                        (supertag-tag-merge--rebuild-derived-state)
@@ -1778,8 +1686,6 @@ are restored from snapshots if any later step fails."
                  (error
                   (setq restore-error file-error)
                   (setq keep-snapshot t))))
-             (when (boundp 'supertag-query-saved)
-               (setq supertag-query-saved query-before))
              (when (and (boundp 'supertag--view-configs) views-before)
                (setq supertag--view-configs views-before))
              (ignore-errors (supertag-tag-merge--rebuild-derived-state))
@@ -3427,48 +3333,10 @@ The collection is written back only when something changed."
           (supertag-update (list collection) result))))
     changed))
 
-(defun supertag-tag-rename--saved-query-rewrites (mapping)
-  "Return (NAME OLD-TEXT NEW-TEXT) for saved queries MAPPING changes.
-A query that does not read as one complete form is left alone, because a
-rewrite of partial text could change its meaning."
-  (let (updates)
-    (when (boundp 'supertag-query-saved)
-      (dolist (entry supertag-query-saved)
-        (let ((name (car entry))
-              (text (cdr entry)))
-          (when (stringp text)
-            (condition-case nil
-                (pcase-let* ((`(,form . ,end) (read-from-string text))
-                             (tail (substring text end))
-                             (rewritten
-                              (supertag-tag-rename--map-form
-                               form (supertag-tag-rename--rewrite-fn mapping))))
-                  (when (and (string-match-p "\\`[[:space:]]*\\'" tail)
-                             (not (equal form rewritten)))
-                    (push (list name text (prin1-to-string rewritten)) updates)))
-              (error nil))))))
-    (nreverse updates)))
-
-(defun supertag-tag-rename--saved-query-mentions (tokens)
-  "Return the names of saved queries whose text names one of TOKENS."
-  (let (found)
-    (when (boundp 'supertag-query-saved)
-      (dolist (entry supertag-query-saved)
-        (let ((name (car entry))
-              (text (cdr entry)))
-          (when (and (stringp text)
-                     (cl-some (lambda (token)
-                                (string-match-p
-                                 (concat "\"" (regexp-quote token) "\"") text))
-                              tokens))
-            (push name found)))))
-    (nreverse found)))
-
 (defun supertag-tag-rename--apply-reference-rewrite (mapping)
   "Rewrite every stored Tag reference named by MAPPING.
-Automation and Board data, loaded view configurations and saved queries are
-rewritten.  Nothing in Org text is touched.  Returns the number of rewritten
-values."
+Automation and Board data and loaded view configurations are rewritten.
+Nothing in Org text is touched.  Returns the number of rewritten values."
   (let ((func (supertag-tag-rename--rewrite-fn mapping))
         (changed 0))
     (dolist (collection '(:automations :boards))
@@ -3482,11 +3350,6 @@ values."
              (cl-incf changed)
              (puthash id rewritten supertag--view-configs))))
        supertag--view-configs))
-    (when (boundp 'supertag-query-saved)
-      (dolist (update (supertag-tag-rename--saved-query-rewrites mapping))
-        (when-let* ((cell (assoc (car update) supertag-query-saved)))
-          (setcdr cell (caddr update))
-          (cl-incf changed))))
     changed))
 
 (defvar supertag-tag-rekey-functions nil
@@ -3974,10 +3837,7 @@ a hand edit.  MERGE-P adds what the source Tag loses.  MANUAL is the
              (supertag-store-get-collection :tags))
             (sort (delete-dups ids) #'string<)))
          (stored (supertag-tag-rename--store-references mapping))
-         (views (supertag-tag-rename--view-references mapping))
-         (tokens (delete-dups (append (list tag-id old-name)
-                                      (copy-sequence (plist-get tag :aliases)))))
-         (queries (supertag-tag-rename--saved-query-mentions tokens)))
+         (views (supertag-tag-rename--view-references mapping)))
     (append
      (list (format "RECORD  %s -> %s (ID %s%s)"
                    old-name new-token tag-id
@@ -3994,8 +3854,6 @@ a hand edit.  MERGE-P adds what the source Tag loses.  MANUAL is the
                    (if stored (string-join stored "; ") "none")))
      (list (format "  view configs (%d): %s" (length views)
                    (if views (string-join views "; ") "none")))
-     (list (format "  saved queries (%d): %s" (length queries)
-                   (if queries (string-join queries ", ") "none")))
      (when merge-p
        (list (format "  source loses: description %s | parents %s | aliases move to the target"
                      (if (plist-get tag :description) "yes" "none")

@@ -543,8 +543,6 @@
     supertag-tag-merge--replace-tag-value
     supertag-tag-merge--plist-p
     supertag-tag-merge--rewrite-structured
-    supertag-tag-merge--string-mentions-source-p
-    supertag-tag-merge--saved-query-changes
     supertag-tag-merge-plan
     supertag-tag-merge--rewrite-node-tags
     supertag-tag-merge--rewrite-nodes
@@ -553,7 +551,6 @@
     supertag-tag-merge--rewrite-automations
     supertag-tag-merge--copy-view-configs
     supertag-tag-merge--rewrite-view-configs
-    supertag-tag-merge--apply-query-updates
     supertag-tag-merge--snapshot-files
     supertag-tag-merge--restore-files
     supertag-tag-merge--delete-snapshot
@@ -563,7 +560,6 @@
     supertag-tag-rename--mapped
     supertag-tag-rename--rewrite-values
     supertag-tag-rename--rewrite-structured
-    supertag-tag-rename--saved-query-changes
     supertag-tag-rename-plan
     supertag-tag-rename--rewrite-tags
     supertag-tag-rename--rewrite-nodes
@@ -591,12 +587,10 @@
          (process-environment (copy-sequence process-environment))
          (form
           `(unwind-protect
-               (let ((query-sentinel (list (cons "sentinel" "(tag \"keep\")")))
-                     (view-sentinel (make-hash-table :test 'eq)))
+               (let ((view-sentinel (make-hash-table :test 'eq)))
                  (when ',state-order
                    (puthash 'sentinel '(:id sentinel :name "Keep" :tag "keep") view-sentinel)
-                   (setq supertag-query-saved query-sentinel
-                         supertag--view-configs view-sentinel))
+                   (setq supertag--view-configs view-sentinel))
                  (setq user-emacs-directory ,(file-name-as-directory temporary)
                        supertag-data-directory ,(expand-file-name "data/" temporary)
                        supertag--base-data-directory supertag-data-directory
@@ -673,17 +667,14 @@
                              (file-exists-p supertag-db-file))
                      (error "Standalone Tag unexpectedly initialized persistence")))
                  (when ',state-order
-                   (unless (and (eq supertag-query-saved query-sentinel)
-                                (eq supertag--view-configs view-sentinel))
+                   (unless (eq supertag--view-configs view-sentinel)
                      (error "Initial load overwrote prebound registry"))
                    (let ((after-init-time nil))
                      (load ,(expand-file-name
                              (if (eq state-order 'tag-first)
                                  "supertag-view-framework.el" "supertag-tag.el") root)
                            nil nil t))
-                   (unless (and (eq supertag-query-saved query-sentinel)
-                                (equal supertag-query-saved '(("sentinel" . "(tag \"keep\")")))
-                                (eq supertag--view-configs view-sentinel)
+                   (unless (and (eq supertag--view-configs view-sentinel)
                                 (equal (supertag-view-config-get 'sentinel)
                                        '(:id sentinel :name "Keep" :tag "keep")))
                      (error "Second load replaced or emptied shared registry"))

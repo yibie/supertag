@@ -13,7 +13,6 @@
 (require 'supertag-core-store)
 (require 'supertag-core-persistence)
 
-(defvar supertag-query-saved nil)
 (defvar supertag-sync-directories nil)
 (defvar supertag-active-sync-directory nil)
 
@@ -59,9 +58,7 @@ FILES must be the project/reference pair returned by
 `supertag-ownership-test-create-vault'."
   (pcase-let ((`(,project-file ,reference-file) files)
               (stamp (encode-time 0 0 9 12 8 2026 t)))
-    (setq supertag--store nil
-          supertag-query-saved
-          '(("active-projects" . "(and (tag \"project\") (field \"status\" \"active\"))")))
+    (setq supertag--store nil)
     (supertag--ensure-store)
     (supertag-store-put-entity
      :nodes supertag-ownership-test-node-a
@@ -130,8 +127,6 @@ Document nodes and Document Links are intentionally excluded."
     (dolist (collection supertag-ownership-test-semantic-collections)
       (puthash collection (supertag-store-get-collection collection) snapshot))
     (puthash :semantic-edges (supertag-ownership-test--semantic-relations) snapshot)
-    ;; Saved queries are Customize-backed until ownership task027 migrates them.
-    (puthash :saved-queries supertag-query-saved snapshot)
     (supertag--persistence--canonicalize-value snapshot)))
 
 (defun supertag-ownership-test-semantic-fingerprint (&optional snapshot)
@@ -157,7 +152,6 @@ Document nodes and Document Links are intentionally excluded."
           (supertag-sync-directories (list vault))
           (supertag-active-sync-directory vault)
           (supertag--store nil)
-          (supertag-query-saved nil)
           (files (supertag-ownership-test-create-vault vault)))
      (unwind-protect
          (progn

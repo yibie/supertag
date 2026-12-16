@@ -237,6 +237,7 @@
 | `supertag-git-sync-commit-debounce` | `30` | 最后一次改动后静默多久才自动提交 |
 | `supertag-git-sync-focus-pull-min-interval` | `60` | 两次聚焦触发拉取之间的最小间隔秒数 |
 | `supertag-git-sync-pull-interval` | `300` | 后台 fetch（必要时 merge）的间隔秒数 |
+| `supertag-git-sync-process-timeout` | `120` | 单个后台 Git 命令最多运行多少秒，超时即终止并按离线处理；`nil` 表示不限时 |
 
 源码：[`../supertag-git.el`](../supertag-git.el)
 

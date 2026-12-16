@@ -1448,3 +1448,60 @@ and still leaves `supertag-git-sync--in-flight' cleared."
       (should-not supertag-git--conflicted-files)
       (should-not (supertag-git-sync--unmerged-paths root))
       (should (= 0 (supertag-git-sync--rev-count root "@{upstream}..HEAD"))))))
+
+(defun supertag-git-test-fake-git (dir)
+  "Write a fake git in DIR that prints its Git environment.
+Its `fetch' never returns, like a fetch on a dead connection."
+  (let ((git (expand-file-name "fake-git" dir)))
+    (with-temp-file git
+      (insert "#!/bin/sh\n"
+              "echo \"$GIT_TERMINAL_PROMPT $GIT_HTTP_LOW_SPEED_LIMIT $GIT_HTTP_LOW_SPEED_TIME\"\n"
+              "[ \"$3\" = fetch ] && exec sleep 30\n"
+              "exit 0\n"))
+    (set-file-modes git #o755)
+    git))
+
+(defun supertag-git-test-run-async (dir args)
+  "Run ARGS through the async runner in DIR; return the callback's result."
+  (let ((result nil) (deadline (+ (float-time) 10)))
+    (supertag-git-sync--run-git dir args (lambda (r) (setq result r)))
+    (while (and (not result) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    result))
+
+(ert-deftest supertag-git-hung-command-is-killed-and-reported ()
+  (let* ((dir (make-temp-file "supertag-git-timeout" t))
+         (git (supertag-git-test-fake-git dir))
+         (supertag-git-sync--synchronous nil)
+         (supertag-git-sync-process-timeout 1)
+         (start (float-time)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'supertag-git--executable) (lambda () git)))
+          (let ((result (supertag-git-test-run-async dir '("fetch"))))
+            (should result)
+            (should (< (- (float-time) start) 5))
+            (should-not (supertag-git--ok-p result))
+            (should (string-match-p "git fetch timed out after 1 seconds" (cdr result))))
+          ;; A command that finishes in time is untouched, and leaves no timer.
+          (let ((timers (length timer-list))
+                (result (supertag-git-test-run-async dir '("push"))))
+            (should (supertag-git--ok-p result))
+            (should-not (string-match-p "timed out" (cdr result)))
+            (should (= timers (length timer-list)))))
+      (delete-directory dir t))))
+
+(ert-deftest supertag-git-commands-never-prompt-and-abort-stalled-http ()
+  (let* ((dir (make-temp-file "supertag-git-env" t))
+         (git (supertag-git-test-fake-git dir))
+         (supertag-git-sync--synchronous nil)
+         (process-environment
+          (cons "GIT_HTTP_LOW_SPEED_TIME=99"
+                (cl-remove-if
+                 (lambda (entry)
+                   (string-match-p "\\`GIT_\\(TERMINAL_PROMPT\\|HTTP_LOW_SPEED_\\)" entry))
+                 process-environment))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'supertag-git--executable) (lambda () git)))
+          (should (equal "0 1000 99\n" (cdr (supertag-git-test-run-async dir '("push")))))
+          (should (equal "0 1000 99" (cdr (supertag-git--run dir "push")))))
+      (delete-directory dir t))))

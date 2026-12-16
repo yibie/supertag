@@ -28,7 +28,8 @@
     (unless git
       (error "supertag-git: `git' executable not found on `exec-path' -- install git first"))
     (with-temp-buffer
-      (let ((exit (apply #'call-process git nil t nil "-C" (expand-file-name dir) args)))
+      (let* ((process-environment (supertag-git--process-environment))
+             (exit (apply #'call-process git nil t nil "-C" (expand-file-name dir) args)))
         (cons exit (if (member "-z" args) (buffer-string)
                      (string-trim (buffer-string))))))))
 
@@ -236,6 +237,30 @@ every new change (never accumulates multiple pending timers) -- see
   :type 'integer
   :group 'supertag-git-sync)
 
+(defcustom supertag-git-sync-process-timeout 120
+  "Seconds one background Git command may run before it is killed.
+A network command that never returns, such as a fetch on a connection that
+died while the machine slept, would otherwise keep
+`supertag-git-sync--in-flight' set, and every later commit and pull would
+be skipped without a word.  A killed command fails like an offline one.
+Nil means no limit."
+  :type '(choice (const :tag "No limit" nil) integer)
+  :group 'supertag-git-sync)
+
+(defconst supertag-git--environment
+  '("GIT_TERMINAL_PROMPT=0"
+    "GIT_HTTP_LOW_SPEED_LIMIT=1000"
+    "GIT_HTTP_LOW_SPEED_TIME=30")
+  "Environment added to every Git command Supertag runs.
+No terminal prompt: nobody can answer one from inside Emacs, so Git fails
+instead of waiting.  HTTP transfers slower than 1000 bytes a second for 30
+seconds abort.  These go after `process-environment', so a value the user
+already set wins.")
+
+(defun supertag-git--process-environment ()
+  "Return `process-environment' with `supertag-git--environment' added."
+  (append process-environment supertag-git--environment))
+
 (defvar supertag-git-sync--synchronous nil
   "When non-nil, `supertag-git-sync--run-git' runs git synchronously
 \(`call-process') instead of asynchronously (`make-process'). See this
@@ -294,8 +319,11 @@ Asynchronous (`make-process', never blocking) unless
 `supertag-git-sync--synchronous' is non-nil, in which case it blocks via
 `call-process' and calls CALLBACK before returning -- see this section's
 Commentary. For the async path CALLBACK runs once, from the process
-sentinel, after the process has fully exited."
-  (let ((git (supertag-git--executable)))
+sentinel, after the process has fully exited.  An async command still
+running after `supertag-git-sync-process-timeout' seconds is killed, and
+CALLBACK gets a non-zero exit whose output says it timed out."
+  (let ((git (supertag-git--executable))
+        (process-environment (supertag-git--process-environment)))
     (unless git
       (funcall callback (cons 1 "git executable not found")))
     (if supertag-git-sync--synchronous
@@ -303,20 +331,39 @@ sentinel, after the process has fully exited."
                         (let ((exit (apply #'call-process git nil t nil "-C" dir args)))
                           (cons exit (buffer-string))))))
           (funcall callback result))
-      (let ((buf (generate-new-buffer " *supertag-git-sync*")))
-        (make-process
-         :name "supertag-git-sync"
-         :buffer buf
-         :command (append (list git "-C" dir) args)
-         :noquery t
-         :sentinel
-         (lambda (proc _event)
-           (unless (process-live-p proc)
-             (let* ((exit (process-exit-status proc))
-                    (output (with-current-buffer (process-buffer proc) (buffer-string))))
-               (when (buffer-live-p (process-buffer proc))
-                 (kill-buffer (process-buffer proc)))
-               (funcall callback (cons exit output))))))))))
+      (let* ((buf (generate-new-buffer " *supertag-git-sync*"))
+             (proc
+              (make-process
+               :name "supertag-git-sync"
+               :buffer buf
+               :command (append (list git "-C" dir) args)
+               :noquery t
+               :sentinel
+               (lambda (proc _event)
+                 (unless (process-live-p proc)
+                   (when-let* ((timer (process-get proc 'supertag-git-timer)))
+                     (cancel-timer timer))
+                   (let* ((exit (process-exit-status proc))
+                          (output (with-current-buffer (process-buffer proc) (buffer-string))))
+                     (when (process-get proc 'supertag-git-timed-out)
+                       (setq exit (if (zerop exit) 1 exit)
+                             output (concat output
+                                            (format "git %s timed out after %s seconds"
+                                                    (car args) supertag-git-sync-process-timeout))))
+                     (when (buffer-live-p (process-buffer proc))
+                       (kill-buffer (process-buffer proc)))
+                     (funcall callback (cons exit output))))))))
+        (when supertag-git-sync-process-timeout
+          (process-put
+           proc 'supertag-git-timer
+           (run-with-timer supertag-git-sync-process-timeout nil
+                           (lambda ()
+                             (when (process-live-p proc)
+                               (process-put proc 'supertag-git-timed-out t)
+                               ;; Kills the whole process group, so a
+                               ;; `git remote-https' helper dies with it.
+                               (delete-process proc))))))
+        proc))))
 
 (defun supertag-git-sync--note-offline (op &optional root)
   "Report an OP (\"fetch\" or \"push\") failure exactly once per offline

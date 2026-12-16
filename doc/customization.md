@@ -266,6 +266,7 @@ Source: [`../supertag-automation.el`](../supertag-automation.el)
 | `supertag-git-sync-commit-debounce` | `30` | quiet seconds after the last change before auto-commit |
 | `supertag-git-sync-focus-pull-min-interval` | `60` | minimum seconds between two focus-triggered pulls |
 | `supertag-git-sync-pull-interval` | `300` | background fetch (plus merge when needed) interval in seconds |
+| `supertag-git-sync-process-timeout` | `120` | seconds one background Git command may run before it is killed and treated as offline; `nil` means no limit |
 
 Source: [`../supertag-git.el`](../supertag-git.el)
 

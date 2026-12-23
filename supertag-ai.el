@@ -3,7 +3,7 @@
 ;; Commands: supertag-ai-extract-properties, supertag-ai-cancel-extraction,
 ;;   supertag-ai-extract-tag-properties, supertag-ai-cancel-batch, supertag-ai-plan-apply, supertag-ai-plan-toggle-skip, supertag-ai-plan-mode
 ;; Dependencies: cl-lib, subr-x, org, json, format-spec, button,
-;; supertag-services-sync, supertag-service-org,
+;; supertag-services-sync, supertag-service-org, supertag-meta,
 ;; supertag-view-framework; Superchat is optional and loaded by the user:
 ;; 1.x through superchat-runtime and superchat-sink, 2 through superchat-llm;
 ;; supertag-view-node refresh capabilities are used only when already available.
@@ -20,6 +20,7 @@
 (require 'button)
 (require 'supertag-services-sync)
 (require 'supertag-service-org)
+(require 'supertag-meta)
 (require 'supertag-view-framework)
 
 (declare-function superchat-runtime-submit "superchat-runtime" (request))
@@ -155,13 +156,23 @@ status `failed' or `timed-out'.  Return (:run-id (:cancel FUNCTION))."
           (ignore-errors (supertag-view-node--refresh-view)))))))
 
 (defun supertag-ai--context ()
-  "Read title, standard properties and own body at the current heading."
+  "Read title, values and own body at the current heading.
+The values are its standard properties and its fields; the body is what
+follows the fields."
   (let ((title (org-get-heading t t t t))
-        (properties (cl-remove-if
-                     (lambda (pair) (member (upcase (car pair))
-                                            '("ID" "CUSTOM_ID" "CATEGORY")))
-                     (org-entry-properties nil 'standard)))
-        (begin (save-excursion (org-end-of-meta-data t) (point)))
+        (properties
+         (cl-loop for (key value) on
+                  (supertag-meta-node-values
+                   (list :properties
+                         (cl-loop for (name . text) in (org-entry-properties nil 'standard)
+                                  append (list (supertag-meta-key-symbol name) text))
+                         :meta (supertag-meta-at-point)))
+                  by #'cddr
+                  for name = (substring (symbol-name key) 1)
+                  unless (member name '("ID" "CUSTOM_ID" "CATEGORY"))
+                  collect (cons name value)))
+        (begin (or (supertag-meta-end-at-point)
+                   (save-excursion (org-end-of-meta-data t) (point))))
         (end (save-excursion (outline-next-heading) (point))))
     (list :title title :properties properties
           :body (buffer-substring-no-properties (min begin end) end))))
@@ -522,7 +533,7 @@ Example ID text and ambiguous identities provide no persistence proof."
               (error nil)))))
       (when (= (length headings) 1)
         (goto-char (car headings))
-        (org-entry-get nil name)))))
+        (supertag-service-org-value-at-point (upcase name))))))
 
 (defun supertag-ai-accept (node-id name)
   "Accept NAME for NODE-ID only after checking the live baseline and disk value."
@@ -532,7 +543,8 @@ Example ID text and ambiguous identities provide no persistence proof."
         (let* ((value (plist-get candidate :value))
                (old (plist-get candidate :current))
                (live (supertag-service-org--with-node-buffer
-                      node-id (lambda () (org-entry-get nil name)))))
+                      node-id (lambda ()
+                                (supertag-service-org-value-at-point (upcase name))))))
           (when (equal live "") (setq live nil))
           (when (equal old "") (setq old nil))
           (if (and (not (equal live value)) (not (equal live old)))

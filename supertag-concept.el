@@ -46,7 +46,7 @@
 (autoload 'supertag-service-org--validate-create-content "supertag-service-org")
 (declare-function supertag-service-org--validate-create-content "supertag-service-org" (content))
 (autoload 'supertag-service-org--preflight-create "supertag-service-org")
-(declare-function supertag-service-org--preflight-create "supertag-service-org" (headline content))
+(declare-function supertag-service-org--preflight-create "supertag-service-org" (headline content &optional tags))
 (autoload 'supertag--strip-inline-tags "supertag-services-sync")
 (declare-function supertag--strip-inline-tags "supertag-services-sync" (headline))
 (autoload 'supertag--render-org-headline "supertag-services-sync")
@@ -443,9 +443,7 @@ Reuse the accepted Move location authority; this does not search ID-less files."
     (goto-char (point-min))
     (supertag-node-identity-ensure-at-point id)
     (org-set-tags (delete-dups (append (org-get-tags nil t) tags)))
-    (dolist (property properties)
-      (unless (org-entry-get nil (upcase (car property)) nil)
-        (org-entry-put nil (upcase (car property)) (cdr property))))
+    (supertag-service-org--put-missing-values properties tags)
     (when tags
       (supertag-node-created-ensure-at-point))
     (buffer-substring-no-properties (point-min) (point-max))))
@@ -474,7 +472,7 @@ properties survive; only missing properties and additive tags are applied."
     (unless (cl-every (lambda (tag) (not (string-match-p "[[:space:]#:]" tag))) tags)
       (user-error "Template tags must be safe Org tags"))
     (supertag-service-org--preflight-create
-     (supertag--render-org-headline 1 "Preflight" tags) content)
+     (supertag--render-org-headline 1 "Preflight" tags) content tags)
     (with-current-buffer source
       (save-excursion
         (save-restriction
@@ -515,9 +513,8 @@ properties survive; only missing properties and additive tags are applied."
                 ;; Keep body and context markers attached to unchanged text.
                 (supertag-node-identity-ensure-at-point id)
                 (org-set-tags (delete-dups (append (org-get-tags nil t) tags)))
-                (dolist (property (plist-get content :properties))
-                  (unless (org-entry-get nil (upcase (car property)) nil)
-                    (org-entry-put nil (upcase (car property)) (cdr property))))
+                (supertag-service-org--put-missing-values
+                 (plist-get content :properties) tags)
                 (when tags
                   (supertag-node-created-ensure-at-point))
                 (org-end-of-subtree t t))

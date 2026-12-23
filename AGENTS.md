@@ -26,6 +26,13 @@ given keys by an agent a model writes from the user's sentence), read
 implements; a rule it marks Enforced has a test in
 `test/stream-agent-test.el`.
 
+Before you work on body fields, tag schemas, drawer-to-field migration,
+line promotion on `#tag`, or Node View stray-field warnings, read
+`fields.md`. It is the contract `supertag-meta.el`, `supertag-schema.el`,
+and `supertag-fields.el` implement; every rule it marks Enforced has a
+test in `test/meta-test.el`, `test/fields-test.el`, `test/values-test.el`,
+or `test/node-view-test.el`.
+
 ## `doc/` is for user documentation only
 
 `doc/` holds the documents a Supertag user reads: setup, query, sync,

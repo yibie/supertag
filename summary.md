@@ -25,11 +25,13 @@ as code.
 - **Not a workspace.** The place where the user works on information is
   Emacs and the Org files themselves. A summary is for seeing the whole and
   handling an entry or two on the way; it does not replace opening the file.
-- **Not an editor.** The panel cannot change body text. It does not show
-  Org properties as such; it writes one only through an action, and only a
+- **Not an editor.** The panel cannot change body text. Its records carry a
+  note's fields and drawer properties together (`:props`,
+  `supertag-values-summary-records-show-dates-and-titles`), but it is no
+  property sheet; it writes one only through an action, and only a
   field the panel declares (`actions.md` §7, agreed, not built).
 - **Not a table view.** There is no "rows × columns × switchable layouts",
-  and the user declares no schema in advance.
+  and a panel needs no schema; a tag may declare fields, for filling them in.
 - **What "act on" means:** running commands Supertag already has on an
   entry. Supertag supplies the list of actions; see section 6.
 

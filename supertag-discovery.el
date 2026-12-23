@@ -9,7 +9,7 @@
 ;; - Main entry point: `supertag-discovery'
 
 ;; Commands: supertag-discovery, supertag-discovery-mode, supertag-discovery-next, supertag-discovery-previous, supertag-discovery-toggle-mark, supertag-discovery-open-node, supertag-discovery-quit, supertag-discovery-search, supertag-discovery-refresh, supertag-discovery-insert-references
-;; Dependencies: cl-lib, org, seq, wid-edit, textui, supertag-link, supertag-core-store, supertag-node, supertag-tag, supertag-view-framework
+;; Dependencies: cl-lib, org, seq, wid-edit, textui, supertag-link, supertag-core-store, supertag-node, supertag-tag, supertag-meta, supertag-view-framework
 
 ;;; Code:
 
@@ -22,6 +22,7 @@
 (require 'supertag-core-store) ; For data access
 (require 'supertag-node)
 (require 'supertag-tag)
+(require 'supertag-meta)
 (require 'supertag-query)
 (require 'supertag-view-framework)
 (require 'supertag-view-walk)
@@ -254,7 +255,7 @@ tag:NAME, KEY:VALUE and a query expression read as in Stream find, by
              (content (plist-get node-data :content))
              (tags (plist-get node-data :tags))
              (tag-texts (supertag-discovery--tag-texts tags))
-             (properties (plist-get node-data :properties))
+             (properties (supertag-meta-node-values node-data))
              (match-context nil)
              (all-match t))
         (catch 'node-does-not-match
@@ -294,7 +295,9 @@ tag:NAME, KEY:VALUE and a query expression read as in Stream find, by
                            (cl-loop for (_key value) on properties by #'cddr
                                     thereis
                                     (and (stringp value)
-                                         (string-match-p keyword-re value)))))
+                                         (string-match-p
+                                          keyword-re
+                                          (supertag-meta-plain-text value))))))
                 (setq all-match nil)
                 (throw 'node-does-not-match nil)))))
         (when all-match

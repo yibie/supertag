@@ -107,7 +107,11 @@
 (autoload 'supertag-sync--parse-filetags "supertag-services-sync")
 (declare-function supertag-sync--parse-filetags "supertag-services-sync" (raw))
 (autoload 'supertag-service-org--save-current-buffer "supertag-service-org")
+(autoload 'supertag-service-org--capture-draft-p "supertag-service-org")
+(autoload 'supertag-service-org--project-current-node "supertag-service-org")
 (declare-function supertag-service-org--save-current-buffer "supertag-service-org" ())
+(declare-function supertag-service-org--capture-draft-p "supertag-service-org" ())
+(declare-function supertag-service-org--project-current-node "supertag-service-org" (node-id))
 
 ;; Tag input reads Query only on first use, never while loading this feature.
 (autoload 'supertag-query-tag-descriptors "supertag-query")
@@ -2652,6 +2656,21 @@ When non-nil, `global-supertag-ui-completion-mode' will be enabled by default."
   :type 'boolean
   :group 'supertag-completion)
 
+(defvar supertag-completion-before-tag-record-functions nil
+  "Functions called after a typed `#tag' is committed and before recording it.
+Each gets TAG-ID, TAG-BEG, TAG-END and SOURCE (`completion' or `typed').
+TAG-BEG is the position of `#' and TAG-END is the end of the tag name.
+The first function returning a non-nil plist wins; `:refresh-node-id' names
+an enclosing node to re-project after saving, and `:point' is a marker where
+point should remain.")
+
+(defvar supertag-completion-tag-added-functions nil
+  "Functions called after typing a tag put it on a heading.
+Each gets NODE-ID, TAG-ID and how the tag was typed: `completion' when a
+candidate was chosen, `typed' when a delimiter ended the token.  They run
+inside the command that typed the tag, point still behind it, so anything
+that reads the minibuffer must wait until that command is over.")
+
 (defvar-local supertag-completion--last-unregistered-hint nil
   "Last unregistered tag token already hinted about in this buffer.
 Prevents repeating the \"not registered\" echo message on every
@@ -2839,6 +2858,20 @@ match."
           (append available-tags (list candidate)))
       available-tags)))
 
+(defun supertag-completion--run-before-tag-record (tag-id tag-beg tag-end source)
+  "Run `supertag-completion-before-tag-record-functions' until one handles it."
+  (run-hook-with-args-until-success
+   'supertag-completion-before-tag-record-functions
+   tag-id tag-beg tag-end source))
+
+(defun supertag-completion--refresh-enclosing-node (node-id)
+  "Re-project enclosing NODE-ID after saving when it already exists in Store."
+  (when (and node-id
+             (not (supertag-service-org--capture-draft-p))
+             (supertag-node-get node-id))
+    (save-excursion
+      (supertag-service-org--project-current-node node-id))))
+
 (defun supertag-completion--post-completion-action (selected-string)
   "Post-completion action invoked after the UI inserts SELECTED-STRING.
 Display aliases are replaced with their canonical Org token before writing."
@@ -2856,51 +2889,69 @@ Display aliases are replaced with their canonical Org token before writing."
             (when (ignore-errors (org-back-to-heading t) t)
               (copy-marker (point))))))
 
-    (condition-case err
-        (when-let* ((node-id (and (supertag-transform-inline-tag-name-p selected-name)
-                                  (or original-node-id
-                                      (supertag-node-identity-ensure-at-point)))))
-          ;; Semantic Tag creation may precede the write, but membership never does.
-          (let* ((tag-id
-                 (or selected-id
-                     (and is-new
-                          (supertag-tag-ensure-path new-name))))
-                 (tag (supertag--ensure-plist (supertag-tag-get tag-id)))
-                 (occurrence-token
-                  (supertag-sanitize-tag-name (plist-get tag :name))))
-            (unless (supertag-tag-get tag-id)
-              (user-error "Tag '%s' does not exist" selected-name))
-            (when-let* ((bounds (supertag-completion--get-prefix-bounds)))
-              (delete-region (car bounds) (cdr bounds))
-              (goto-char (car bounds))
-              ;; A full-width trigger commits as the canonical half-width
-              ;; token; scanners treat `#' as the canonical marker.
-              (when (eq (char-before) ?＃)
-                (delete-char -1)
-                (insert "#"))
-              (insert occurrence-token))
-            (setq normalized-token-p t)
-            (insert " ")
-            (supertag-node-created-ensure-at-point)
-            ;; A newly assigned Org ID has no stored node yet, so it needs
-            ;; its initial structural projection.  Existing nodes record
-            ;; only their changed Tag membership.
-            (if (supertag-node-get node-id)
-                (supertag-service-org-save-and-record-tags-at-point node-id)
-              (supertag-service-org-save-and-project-current-node node-id))
-            (if is-new
-                (message "New tag '%s' created and added to node %s"
-                         occurrence-token node-id)
-              (message "Tag '%s' added to node %s" occurrence-token node-id))))
-      (error
-       (unless normalized-token-p
-         (supertag-completion--restore-prefix prefix))
-       (when (and (not original-node-id) heading-position
-                  (not normalized-token-p))
-         (save-excursion
-           (goto-char heading-position)
-           (org-entry-delete (point) "ID")))
-       (signal (car err) (cdr err))))))
+    (unwind-protect
+        (condition-case err
+            (when (supertag-transform-inline-tag-name-p selected-name)
+              ;; Semantic Tag creation may precede the write, but membership never does.
+              (let* ((tag-id
+                      (or selected-id
+                          (and is-new
+                               (supertag-tag-ensure-path new-name))))
+                     (tag (supertag--ensure-plist (supertag-tag-get tag-id)))
+                     (occurrence-token
+                      (supertag-sanitize-tag-name (plist-get tag :name)))
+                     tag-beg tag-end)
+                (unless (supertag-tag-get tag-id)
+                  (user-error "Tag '%s' does not exist" selected-name))
+                (when-let* ((bounds (supertag-completion--get-prefix-bounds)))
+                  (delete-region (car bounds) (cdr bounds))
+                  (goto-char (car bounds))
+                  ;; A full-width trigger commits as the canonical half-width
+                  ;; token; scanners treat `#' as the canonical marker.
+                  (when (eq (char-before) ?＃)
+                    (delete-char -1)
+                    (insert "#"))
+                  (setq tag-beg (1- (point)))
+                  (insert occurrence-token)
+                  (setq tag-end (point)))
+                (setq normalized-token-p t)
+                (insert " ")
+                (let* ((before-result
+                        (and tag-beg tag-end
+                             (supertag-completion--run-before-tag-record
+                              tag-id tag-beg tag-end 'completion)))
+                       (moved-point (plist-get before-result :point))
+                       (refresh-id (plist-get before-result :refresh-node-id)))
+                  (when (markerp moved-point)
+                    (goto-char moved-point)
+                    (set-marker moved-point nil))
+                  (when-let* ((node-id (or (org-id-get)
+                                           (supertag-node-identity-ensure-at-point))))
+                    (supertag-node-created-ensure-at-point)
+                    ;; A newly assigned Org ID has no stored node yet, so it needs
+                    ;; its initial structural projection.  Existing nodes record
+                    ;; only their changed Tag membership.
+                    (if (supertag-node-get node-id)
+                        (supertag-service-org-save-and-record-tags-at-point node-id)
+                      (supertag-service-org-save-and-project-current-node node-id))
+                    (supertag-completion--refresh-enclosing-node refresh-id)
+                    (if is-new
+                        (message "New tag '%s' created and added to node %s"
+                                 occurrence-token node-id)
+                      (message "Tag '%s' added to node %s" occurrence-token node-id))
+                    (run-hook-with-args 'supertag-completion-tag-added-functions
+                                        node-id tag-id 'completion)))))
+          (error
+           (unless normalized-token-p
+             (supertag-completion--restore-prefix prefix))
+           (when (and (not original-node-id) heading-position
+                      (not normalized-token-p))
+             (save-excursion
+               (goto-char heading-position)
+               (org-entry-delete (point) "ID")))
+           (signal (car err) (cdr err))))
+      (when heading-position
+        (set-marker heading-position nil)))))
 
 (defun supertag-completion-at-point ()
   "Main `completion-at-point` function using the classic, compatible API."
@@ -3043,42 +3094,60 @@ CAPF `[New]' candidate."
              ;; The char just before the separator must be a valid tag
              ;; char — otherwise we are not on a tag boundary.
              (supertag-completion--valid-tag-char-p (char-before (1- (point)))))
-    (save-excursion
-      (backward-char) ; step over the separator we just typed
-      (when-let* ((bounds (supertag-completion--get-prefix-bounds))
-                  (prefix (buffer-substring-no-properties
-                           (car bounds) (cdr bounds)))
-                  (_ (supertag-transform-inline-tag-name-p prefix)))
-        (let ((tag-id (ignore-errors
-                        (supertag-tag-resolve-occurrence prefix))))
-          (if (null tag-id)
-              ;; The token looks like a tag but is not registered.  Say so
-              ;; once per token: silently leaving it unstyled and unrecorded
-              ;; reads as success to the user.
-              (unless (equal prefix
-                             supertag-completion--last-unregistered-hint)
-                (setq supertag-completion--last-unregistered-hint prefix)
-                (message
-                 "Tag '%s' is not registered — select [New] in completion or M-x supertag-add-tag to create it"
-                 prefix))
-            (condition-case err
-                (let ((node-id (supertag-node-identity-ensure-at-point)))
-                  (when node-id
-                    (let ((node-tags
-                           (supertag-completion--get-node-tags node-id)))
-                      (unless (member tag-id node-tags)
-                        (supertag-node-created-ensure-at-point)
-                        ;; See the completion post-action: only an
-                        ;; unprojected, newly identified heading requires a
-                        ;; full first projection.
-                        (if (supertag-node-get node-id)
-                            (supertag-service-org-save-and-record-tags-at-point
-                             node-id)
-                          (supertag-service-org-save-and-project-current-node
-                           node-id))))))
-              (error
-               (message "supertag-completion: auto-record failed: %S"
-                        err)))))))))
+    (let (moved-point)
+      (unwind-protect
+          (save-excursion
+            (backward-char) ; step over the separator we just typed
+            (when-let* ((bounds (supertag-completion--get-prefix-bounds))
+                        (prefix (buffer-substring-no-properties
+                                 (car bounds) (cdr bounds)))
+                        (_ (supertag-transform-inline-tag-name-p prefix)))
+              (let ((tag-id (ignore-errors
+                              (supertag-tag-resolve-occurrence prefix))))
+                (if (null tag-id)
+                    ;; The token looks like a tag but is not registered.  Say so
+                    ;; once per token: silently leaving it unstyled and unrecorded
+                    ;; reads as success to the user.
+                    (unless (equal prefix
+                                   supertag-completion--last-unregistered-hint)
+                      (setq supertag-completion--last-unregistered-hint prefix)
+                      (message
+                       "Tag '%s' is not registered — select [New] in completion or M-x supertag-add-tag to create it"
+                       prefix))
+                  (condition-case err
+                      (let* ((before-result
+                              (supertag-completion--run-before-tag-record
+                               tag-id (1- (car bounds)) (cdr bounds) 'typed))
+                             (target-point (plist-get before-result :point))
+                             (refresh-id (plist-get before-result :refresh-node-id)))
+                        (when (markerp target-point)
+                          (goto-char target-point)
+                          (setq moved-point target-point))
+                        (let ((node-id (supertag-node-identity-ensure-at-point)))
+                          (when node-id
+                            (let ((node-tags
+                                   (supertag-completion--get-node-tags node-id)))
+                              (unless (member tag-id node-tags)
+                                (supertag-node-created-ensure-at-point)
+                                ;; See the completion post-action: only an
+                                ;; unprojected, newly identified heading requires a
+                                ;; full first projection.
+                                (if (supertag-node-get node-id)
+                                    (supertag-service-org-save-and-record-tags-at-point
+                                     node-id)
+                                  (supertag-service-org-save-and-project-current-node
+                                   node-id))
+                                (supertag-completion--refresh-enclosing-node
+                                 refresh-id)
+                                (run-hook-with-args
+                                 'supertag-completion-tag-added-functions
+                                 node-id tag-id 'typed))))))
+                    (error
+                     (message "supertag-completion: auto-record failed: %S"
+                              err)))))))
+        (when (markerp moved-point)
+          (goto-char moved-point)
+          (set-marker moved-point nil))))))
 
 ;;;###autoload
 (defun supertag-completion-setup ()

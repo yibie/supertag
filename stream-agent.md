@@ -86,13 +86,16 @@ overrides the place.
 
 ## 5. Fields are made for the need
 
-Properties in Supertag have no schema decided in advance; they exist because
-a user needed them. So an agent declares the fields its actions write.
+A value is a field at the top of a note's text or a property in its drawer;
+an agent sees no difference. A tag may declare fields (`supertag-schema.el`),
+but most values exist because a user needed them, and an agent does not depend
+on a tag's declaration: it declares the fields its own actions write.
 
 - **Enforced.** An action writes only a field the agent declares, even one
   already in use in scope; otherwise the agent would fail the day that value
   is removed. A revision asks the model to declare any it missed. A field has a shape, `date`, `number`, `text` or `choice`;
-  `choice` lists its values. Names are upper case and not reserved (`ID`,
+  `choice` lists its values. Names are upper case, may hold hyphens and any
+  script but no spaces, and are not reserved (`ID`,
   `CREATED`, `CATEGORY`, Org's own except `SCHEDULED` and `DEADLINE`, `…_ALL`). (`…-refuses-what-the-rules-forbid`)
 - **Enforced.** The declaration is the field's rule for every node in scope,
   whatever file it lives in. Org's `KEY_ALL` works per file or subtree, never
@@ -100,8 +103,14 @@ a user needed them. So an agent declares the fields its actions write.
   only: a hand edit or an automation rule may write any value, which then
   shows up among the values in use.
 - **Enforced.** The values a key may write come first from Org's `KEY_ALL`
-  where the node lives, then from the agent's declaration, then from values
-  already in use. (`…-org-declaration-comes-first`)
+  where the node lives, then from a tag's declaration, then from the agent's,
+  then from values already in use. (`…-org-declaration-comes-first`,
+  `supertag-values-an-agent-writes-fields`)
+- **Enforced.** A write goes where the value belongs: to the field when the
+  note has it or a tag declares it, else to the drawer, never to both. A date
+  is written as the tag declares it, else as the values in use are.
+  (`supertag-values-a-declared-value-becomes-a-field`,
+  `supertag-values-today-is-written-as-the-field-is`)
 - **Prompted.** Design for the sentence; reuse a field that means the same.
   The property guide is shared with summary
   (`supertag-summary-property-guide`).

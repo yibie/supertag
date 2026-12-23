@@ -365,15 +365,50 @@ CALLBACK gets a non-zero exit whose output says it timed out."
                                (delete-process proc))))))
         proc))))
 
-(defun supertag-git-sync--note-offline (op &optional root)
+(defun supertag-git-sync--auth-failure-p (output)
+  "Return non-nil when Git OUTPUT says the remote refused this machine's login.
+Unlike a network failure, retrying cannot fix this: the user has to set up
+an SSH key or a credential first.  \"Please make sure you have the correct
+access rights\" is not enough: Git prints it for a missing repository too."
+  (string-match-p
+   (concat "Permission denied (publickey\\|Authentication failed"
+           "\\|could not read \\(?:Username\\|Password\\)"
+           "\\|terminal prompts disabled\\|Invalid username or password"
+           "\\|returned error: 40[13]")
+   output))
+
+(defun supertag-git-sync--auth-hint (root)
+  "Explain how to give this machine access to ROOT's origin remote."
+  (let* ((result (supertag-git--run root "remote" "get-url" "origin"))
+         (url (if (supertag-git--ok-p result) (cdr result) "the remote")))
+    (if (string-match-p "\\`https?://" url)
+        (format (concat "%s refused this machine's HTTPS login. Sign in once in a "
+                        "terminal (for GitHub: gh auth login, then gh auth setup-git)")
+                url)
+      (format (concat "%s refused this machine's SSH key. Check with ssh -T "
+                      "git@github.com (or your host), then add this machine's public key "
+                      "to your account, or switch origin to an HTTPS URL and sign in "
+                      "with gh auth login")
+              url))))
+
+(defun supertag-git-sync--note-offline (op &optional root result)
   "Report an OP (\"fetch\" or \"push\") failure exactly once per offline
-episode, not once per retry.  ROOT is used only for local safety status."
+episode, not once per retry.  ROOT is used for local safety status and,
+when RESULT (the failed command's (EXIT . OUTPUT)) shows the remote refused
+the login, to say how to sign in instead of calling it offline."
   (unless supertag-git-sync--offline-warned
     (setq supertag-git-sync--offline-warned t)
-    (message
-     (concat "supertag-git-sync: %s failed. %s. No local data was discarded. "
-             "Automatic retry remains enabled; run M-x supertag-git-sync-now to retry now.")
-     op (supertag-git-sync--local-safety-summary root))))
+    (let ((root (or root supertag-git-sync--vault-root)))
+      (if (and result root (supertag-git-sync--auth-failure-p (cdr result)))
+          (message
+           (concat "supertag-git-sync: %s failed: %s. %s. No local data was discarded. "
+                   "After signing in, run M-x supertag-git-sync-now.")
+           op (supertag-git-sync--auth-hint root)
+           (supertag-git-sync--local-safety-summary root))
+        (message
+         (concat "supertag-git-sync: %s failed. %s. No local data was discarded. "
+                 "Automatic retry remains enabled; run M-x supertag-git-sync-now to retry now.")
+         op (supertag-git-sync--local-safety-summary root))))))
 
 (defun supertag-git-sync--clear-offline-warning ()
   "Report recovery exactly once, the first time an operation succeeds
@@ -539,10 +574,12 @@ change and gets committed."
         (and (string-prefix-p "#" name) (string-suffix-p "#" name)))))
 
 (defun supertag-git--owned-text-path-p (path)
-  "Return non-nil when PATH is Org text or a summary panel.
-A summary panel, NAME.org.summary, is a data file that syncs like a note."
+  "Return non-nil when PATH is Org text, a summary panel or a tag schema.
+A summary panel, NAME.org.summary, and a schema, schemas/NAME.eld, are data
+files that sync like a note."
   (or (string-suffix-p ".org" path)
-      (string-suffix-p ".org.summary" path)))
+      (string-suffix-p ".org.summary" path)
+      (string-match-p "\\(?:\\`\\|/\\)schemas/[^/]+\\.eld\\'" path)))
 
 (defun supertag-git-sync--auto-commit-path-p (root path)
   "Return non-nil when PATH is owned text or metadata, excluding local data."
@@ -700,7 +737,7 @@ treat as offline degradation. Always clears
         (lambda (fetch-result)
           (if (not (supertag-git--ok-p fetch-result))
               (progn (supertag-git-sync--note-offline
-                      "push (fetch during retry)" root)
+                      "push (fetch during retry)" root fetch-result)
                      (setq supertag-git-sync--in-flight nil))
             (if (supertag-git-sync--merge-blocked-by-unsaved-p root)
                 ;; Postponed: the merge would replace a file under a modified
@@ -721,10 +758,10 @@ treat as offline degradation. Always clears
                       (if (supertag-git--ok-p retry-result)
                           (progn (setq supertag-git-sync--pending-push-count 0)
                                  (supertag-git-sync--clear-offline-warning))
-                        (supertag-git-sync--note-offline "push retry" root))
+                        (supertag-git-sync--note-offline "push retry" root retry-result))
                       (setq supertag-git-sync--in-flight nil)))))))))))
       (t
-       (supertag-git-sync--note-offline "push" root)
+       (supertag-git-sync--note-offline "push" root push-result)
        (setq supertag-git-sync--in-flight nil))))))
 
 (defun supertag-git-sync--rev-count (root range)
@@ -813,7 +850,7 @@ three-way merge this cycle wanted."
        root (list "fetch")
        (lambda (fetch-result)
          (if (not (supertag-git--ok-p fetch-result))
-             (progn (supertag-git-sync--note-offline "fetch" root)
+             (progn (supertag-git-sync--note-offline "fetch" root fetch-result)
                     (setq supertag-git-sync--in-flight nil))
            (supertag-git-sync--clear-offline-warning)
            (if (supertag-git-sync--behind-p root)

@@ -1,8 +1,8 @@
 ;;; view-walk-test.el --- The semantic trail's state, filters and geometry -*- lexical-binding: t; -*-
 
-;; A walk is one state and two renderings of it.  Everything here is the state
-;; and the geometry: no buffer, no frame, no image.  The text and SVG
-;; renderers read these numbers, so what this file asserts is what they draw.
+;; A walk is one state and a text rendering of it that grows to the right.
+;; The state, the scene and the layout need no frame, so what this file
+;; asserts is what the buffer draws.
 
 (require 'ert)
 (require 'cl-lib)
@@ -35,6 +35,7 @@ sixth that the candidate cap drops."
   (declare (indent 0))
   `(let ((store (list :nodes (make-hash-table :test 'equal)))
          (vectors (make-hash-table :test 'equal))
+         (queued nil)
          (supertag-view-walk-candidates 5)
          (supertag-view-walk-per-tag 2)
          (supertag-view-walk-include-archived nil))
@@ -71,8 +72,15 @@ sixth that the candidate cap drops."
                   (lambda (node) (plist-get node :archived)))
                  ;; The real one observes the context and would reload (and so
                  ;; clear) the vectors this harness binds.
-                 ((symbol-function 'supertag-semantic--ensure) #'ignore))
+                 ((symbol-function 'supertag-semantic--ensure) #'ignore)
+                 ;; A note without a usable vector is queued for embedding;
+                 ;; record it instead of starting a real round.
+                 ((symbol-function 'supertag-semantic--queue)
+                  (lambda (id) (push id queued)))
+                 ((symbol-function 'supertag-semantic--schedule) #'ignore))
          (let ((supertag-semantic--vectors vectors)
+               (supertag-semantic--paused nil)
+               (supertag-semantic--error nil)
                (supertag-semantic-enabled t)
                (supertag-semantic-model "stub"))
            ,@body)))))
@@ -170,33 +178,129 @@ sixth that the candidate cap drops."
       (should (string-match-p "stale" (plist-get state :status)))
       (should-not (gethash "root" (plist-get state :edges))))))
 
-(ert-deftest supertag-view-walk-svg-draws-the-scene ()
-  "The image has one box per node, one elbow per edge and a cursor stroke."
-  (skip-unless (require 'supertag-view-walk-svg nil t))
+(ert-deftest supertag-view-walk-queues-a-note-without-a-vector ()
+  "A note with no usable vector is queued for embedding at once.
+Before, the walk only reported the missing vector, nothing asked for it,
+and the note stayed unembedded until a rebuild."
+  (supertag-view-walk-test--vault
+    (remhash "root" supertag-semantic--vectors)
+    (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
+      (should (equal '("root") queued))
+      (should (string-match-p "embedding it now" (plist-get state :status)))
+      (should-not (gethash "root" (plist-get state :edges))))
+    (setq queued nil)
+    (let ((supertag-semantic--paused t))
+      (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
+        (should-not queued)
+        (should (string-match-p "supertag-semantic-resume"
+                                (plist-get state :status)))))
+    (let ((supertag-semantic--error "connection refused"))
+      (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
+        (should-not queued)
+        (should (string-match-p "connection refused"
+                                (plist-get state :status)))))))
+
+(ert-deftest supertag-view-walk-layout-grows-to-the-right ()
+  "A first child shares its parent's line; later children stack below it."
+  (supertag-view-walk-test--vault
+    (let* ((supertag-view-walk-column-width 20)
+           (state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
+           (state (supertag-view-walk-expand-in state "n3"))
+           (lines (supertag-view-walk-layout-text
+                   (supertag-view-walk-layout state 60 "n3"))))
+      (should (equal
+               '("Root note ────────┬─ First neighbour"
+                 "                  ├─ Second neighbour"
+                 "                  ├─ Third neighbour ──── Sixth neighbour"
+                 "                  ├─ Fourth neighbour"
+                 "                  └─ Fifth neighbour")
+               lines)))))
+
+(ert-deftest supertag-view-walk-layout-fits-the-width ()
+  "No line is wider than the window; deep columns fold into crumbs."
   (supertag-view-walk-test--vault
     (let* ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root"))
-           (scene (supertag-view-walk-scene state))
-           (svg (cl-letf (((symbol-function 'frame-char-width) (lambda (&optional _) 8)))
-                  (supertag-view-walk-svg--data scene 400
-                                                (supertag-view-walk-svg--palette)
-                                                (plist-put (copy-sequence state) :cursor "n1")))))
-      (cl-labels ((count (needle)
-                    (let ((from 0) (n 0))
-                      (while (string-match (regexp-quote needle) svg from)
-                        (setq n (1+ n) from (match-end 0)))
-                      n)))
-        (let ((nodes (length (plist-get scene :rows)))
-              (edges (length (plist-get scene :edges))))
-          ;; One background, a band bar for every row, and for the selected
-          ;; row a tint plus an accent bar.
-          (should (= (+ nodes 3) (count "<rect")))
-          (should (= (* 2 edges) (count "<line")))
-          ;; One title per row; no band label at this width.
-          (should (= nodes (count "<text")))
-          (should (string-match-p "Root note" svg)))))
-    ;; No image element without a graphic frame, so the rows remain the view.
-    (let ((state (supertag-view-walk-expand-in (supertag-view-walk-state "root") "root")))
-      (should-not (supertag-view-walk-svg-element state 80)))))
+           (state (supertag-view-walk-expand-in state "n3"))
+           (child (car (gethash "n3" (plist-get state :edges)))))
+      (dolist (width '(120 80 60 30))
+        (let ((layout (supertag-view-walk-layout state width child)))
+          (dolist (line (supertag-view-walk-layout-text layout))
+            (should (<= (string-width line) width)))
+          ;; The selection is always drawn.
+          (should (cl-some (lambda (segments)
+                             (cl-some (lambda (segment) (equal child (nth 2 segment)))
+                                      segments))
+                           (plist-get layout :lines)))))
+      ;; At 30 cells only one column fits, so the route folds into crumbs.
+      (let ((layout (supertag-view-walk-layout state 30 child)))
+        (should (equal '("root" "n3") (plist-get layout :crumbs)))))))
+
+(ert-deftest supertag-view-walk-buffer-titles-are-buttons ()
+  "Every title in the buffer is a button whose action opens its branch."
+  (supertag-view-walk-test--vault
+    (with-temp-buffer
+      (supertag-view-walk-mode)
+      (setq supertag-view-walk--state (supertag-view-walk-state "root")
+            supertag-view-walk--selection "root")
+      (supertag-view-walk-render)
+      (let ((button (button-at (point))))
+        (should button)
+        (should (equal "root" (button-get button 'node-id)))
+        (button-activate button))
+      (should (gethash "root" (plist-get supertag-view-walk--state :expanded)))
+      (goto-char (point-min))
+      (let ((titles 0))
+        (while (setq button (next-button (point)))
+          (goto-char (button-start button))
+          (when (button-get button 'supertag-view-walk-title) (cl-incf titles)))
+        (should (= 6 titles)))
+      ;; Activating an open branch closes it.
+      (goto-char (point-min))
+      (text-property-search-forward 'node-id "root" t)
+      (button-activate (button-at (1- (point))))
+      (should-not (gethash "root" (plist-get supertag-view-walk--state :expanded))))))
+
+(ert-deftest supertag-view-walk-steps-left-and-right ()
+  "Right steps into the first child, expanding first; left goes back."
+  (supertag-view-walk-test--vault
+    (with-temp-buffer
+      (supertag-view-walk-mode)
+      (setq supertag-view-walk--state (supertag-view-walk-state "root")
+            supertag-view-walk--selection "root")
+      (supertag-view-walk-child)
+      (should (equal "n1" supertag-view-walk--selection))
+      (supertag-view-walk-next-sibling)
+      (should (equal "n2" supertag-view-walk--selection))
+      (supertag-view-walk-parent)
+      (should (equal "root" supertag-view-walk--selection)))))
+
+(ert-deftest supertag-view-walk-j-and-k-move-by-screen-row ()
+  "After an expansion j goes down a row, not right to the first child.
+The first child shares its parent's row; tree order would step there."
+  (supertag-view-walk-test--vault
+    (with-temp-buffer
+      (supertag-view-walk-mode)
+      (setq supertag-view-walk--state (supertag-view-walk-state "root")
+            supertag-view-walk--selection "root")
+      (supertag-view-walk-expand)
+      (should (equal "n1" (car (supertag-view-walk--children
+                                supertag-view-walk--state "root"))))
+      ;; The root's column holds no other note: fall back to the next row.
+      (supertag-view-walk-next-node)
+      (should (equal "n2" supertag-view-walk--selection))
+      ;; Up again lands on the row's note nearest in depth: n1, not root.
+      (supertag-view-walk-previous-node)
+      (should (equal "n1" supertag-view-walk--selection))
+      ;; The top row is an edge.
+      (supertag-view-walk-previous-node)
+      (should (equal "n1" supertag-view-walk--selection))
+      ;; Open n1's branch: j keeps n1's column and passes its children.
+      (supertag-view-walk-expand)
+      (should (supertag-view-walk--children supertag-view-walk--state "n1"))
+      (supertag-view-walk-next-node)
+      (should (equal "n2" supertag-view-walk--selection))
+      (supertag-view-walk-previous-node)
+      (should (equal "n1" supertag-view-walk--selection)))))
 
 (ert-deftest supertag-view-walk-loads-the-index-on-first-use ()
   "A session that has not observed the context still expands.
@@ -264,19 +368,19 @@ the pre-order recursion never terminates."
           (should (= first calls))
           (should (> first 0)))))))
 
-(ert-deftest supertag-view-walk-svg-reads-the-view-palette ()
-  "The image takes its panel and band colours from the palette's data.
-Reading `face-attribute' instead returns the theme's colours, which are the
-wrong side of a light palette: the titles came out pale on the paper panel
-and the image was unreadable."
-  (skip-unless (require 'supertag-view-walk-svg nil t))
-  (skip-unless (require 'supertag-view-framework nil t))
-  (let ((supertag-view-palette 'paper))
-    (cl-letf (((symbol-function 'frame-parameter)
-               (lambda (&rest _) 'light)))
-      (should (equal "#f3ede1" (plist-get (supertag-view-walk-svg--palette) :background)))
-      (should (equal "#f2dd9a" (supertag-view-walk-svg--band-color 'strong
-                                                                   (supertag-view-walk-svg--palette)))))))
+(ert-deftest supertag-view-walk-keys-follow-vim-and-leave-ret-to-visit ()
+  "hjkl move, e expands, RET visits, d returns to Discovery."
+  (let ((map supertag-view-walk-mode-map))
+    (should (eq (lookup-key map (kbd "h")) #'supertag-view-walk-parent))
+    (should (eq (lookup-key map (kbd "l")) #'supertag-view-walk-child))
+    (should (eq (lookup-key map (kbd "j")) #'supertag-view-walk-next-node))
+    (should (eq (lookup-key map (kbd "k")) #'supertag-view-walk-previous-node))
+    (should (eq (lookup-key map (kbd "e")) #'supertag-view-walk-expand))
+    (should (eq (lookup-key map (kbd "RET")) #'supertag-view-walk-open-node))
+    (should (eq (lookup-key map (kbd "d")) #'supertag-view-walk-back-to-discovery)))
+  ;; Titles keep the click but must not shadow RET.
+  (should-not (lookup-key supertag-view-walk-title-map (kbd "RET")))
+  (should (eq (lookup-key supertag-view-walk-title-map [mouse-2]) #'push-button)))
 
 (provide 'view-walk-test)
 ;;; view-walk-test.el ends here

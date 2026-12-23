@@ -29,6 +29,7 @@
 (declare-function supertag-find-nodes-by-file "supertag-query" (file-path))
 (require 'supertag-core-persistence) ; For supertag-data-directory
 (require 'supertag-tag) ; For supertag-tag-create
+(require 'supertag-meta) ; The field block at the top of a heading's text
 ;; Ordinary Relation providers load Link only on first use.
 (autoload 'supertag-relation-named-document-link-p "supertag-link")
 (declare-function supertag-relation-named-document-link-p "supertag-link" (relation &optional relation-name))
@@ -363,7 +364,7 @@ this option can extend that contract, but cannot remove Document Facts."
 
 (defconst supertag-sync-document-fact-hash-props
   '(:title :raw-value :olp :tags :todo :priority :scheduled :deadline
-    :tag-occurrences :unresolved-tags :content :properties :ref-to :named-links :file
+    :tag-occurrences :unresolved-tags :content :properties :meta :ref-to :named-links :file
     :level :position :pos :parent-id :link-type :archived)
   "Document Projection properties that must participate in node hashes.")
 
@@ -400,16 +401,18 @@ Only headings at this level or deeper will be considered for node creation."
   "Maximum ratio of all nodes that one bulk deletion may remove.
 A bulk deletion removes the nodes of files that disappeared, or the nodes
 a full rescan or `supertag-sync-cleanup-database' finds no Org file for.
-When it would remove more than this fraction of all nodes, nothing is
-deleted.  Headings removed from a file that is still there are not bulk
+When it would remove more than this fraction of all nodes, Supertag asks
+in the minibuffer first, and deletes nothing unless you agree; a batch
+session never deletes.  A declined set is not asked about again.
+Headings removed from a file that is still there are not bulk
 deletions and are never capped."
   :type 'number
   :group 'supertag-sync)
 
 (defcustom supertag-sync-max-delete-count 1000
   "Maximum number of nodes that one bulk deletion may remove.
-When a bulk deletion would remove more nodes than this, nothing is
-deleted.  See `supertag-sync-max-delete-ratio' for what counts as one."
+When a bulk deletion would remove more nodes than this, Supertag asks in
+the minibuffer first.  See `supertag-sync-max-delete-ratio' for what counts as one."
   :type 'integer
   :group 'supertag-sync)
 
@@ -1294,11 +1297,65 @@ Document Links return if ID reappears, for instance in another file."
       (unless (equal source id)
         (supertag-sync--note-unresolved-link source id)))))
 
+(defvar supertag-sync--declined-deletion nil
+  "Fingerprint of the last over-cap bulk deletion the user declined.
+The same set of nodes is not asked about again; a different set is.")
+
+(defun supertag-sync--deletion-fingerprint (ids)
+  "Return a fingerprint of the node IDS, independent of their order."
+  (secure-hash 'sha1 (mapconcat #'identity
+                                (sort (copy-sequence ids) #'string-lessp)
+                                "\n")))
+
+(defun supertag-sync--deletion-files (ids)
+  "Return the files of the nodes IDS, most nodes first, as (FILE . COUNT)."
+  (let ((files (make-hash-table :test 'equal))
+        pairs)
+    (dolist (id ids)
+      (let ((file (or (plist-get (supertag-node-get id) :file) "(no file)")))
+        (puthash file (1+ (gethash file files 0)) files)))
+    (maphash (lambda (file n) (push (cons file n) pairs)) files)
+    (sort pairs (lambda (a b) (> (cdr a) (cdr b))))))
+
+(defun supertag-sync--confirm-over-cap-deletion (ids count total ratio)
+  "Ask in the minibuffer whether to delete IDS, which exceed the caps.
+COUNT of TOTAL nodes, RATIO of them, would go.  Return non-nil to delete.
+Batch sessions, an active minibuffer and a set the user already declined
+are never asked; they return nil."
+  (let ((fingerprint (supertag-sync--deletion-fingerprint ids)))
+    (cond
+     ((or noninteractive
+          (active-minibuffer-window)
+          (equal fingerprint supertag-sync--declined-deletion))
+      nil)
+     (t
+      (let* ((files (supertag-sync--deletion-files ids))
+             (shown (seq-take files 3))
+             (where (concat
+                     (mapconcat (lambda (pair)
+                                  (format "%s (%d)"
+                                          (abbreviate-file-name (car pair))
+                                          (cdr pair)))
+                                shown ", ")
+                     (if (> (length files) (length shown))
+                         (format " and %d more files"
+                                 (- (length files) (length shown)))
+                       ""))))
+        (if (yes-or-no-p
+             (format (concat "Supertag: %d of %d nodes (%.0f%%) no longer "
+                             "have an Org file: %s.  Delete them from the "
+                             "database? ")
+                     count total (* ratio 100) where))
+            (progn (setq supertag-sync--declined-deletion nil) t)
+          (setq supertag-sync--declined-deletion fingerprint)
+          nil))))))
+
 (defun supertag-sync--delete-nodes (ids counters)
   "Delete the nodes IDS in one bulk deletion and return how many were deleted.
-COUNTERS, when non-nil, receives the :nodes-deleted total.  Return nil
-without deleting anything when IDS exceeds `supertag-sync-max-delete-ratio'
-or `supertag-sync-max-delete-count'."
+COUNTERS, when non-nil, receives the :nodes-deleted total.  When IDS
+exceeds `supertag-sync-max-delete-ratio' or `supertag-sync-max-delete-count',
+ask in the minibuffer first; return nil without deleting anything unless
+the user agrees."
   (let* ((nodes (supertag-store-get-collection :nodes))
          (total (if (hash-table-p nodes) (hash-table-count nodes) 0))
          (count (length ids))
@@ -1306,12 +1363,14 @@ or `supertag-sync-max-delete-count'."
     (if (and (> count 0)
              (or (> ratio (or supertag-sync-max-delete-ratio 1.0))
                  (> count (or supertag-sync-max-delete-count
-                              most-positive-fixnum))))
+                              most-positive-fixnum)))
+             (not (supertag-sync--confirm-over-cap-deletion
+                   ids count total ratio)))
         (progn
           (message (concat "Supertag: not deleting %d of %d nodes (%.0f%%); "
-                           "that exceeds the safety caps.  Adjust "
-                           "`supertag-sync-max-delete-ratio'/"
-                           "`supertag-sync-max-delete-count' if intentional.")
+                           "that exceeds the safety caps.  Run "
+                           "`supertag-sync-cleanup-database' to review "
+                           "the deletion again.")
                    count total (* ratio 100))
           nil)
       (dolist (id ids)
@@ -2514,16 +2573,30 @@ subtree under it.  Returns: (:archived t), or nil."
 Returns: :properties (plist of keyword-value pairs)."
   (list :properties (supertag--parse-properties headline)))
 
+(defun supertag-extractor--meta (headline _file _ctx)
+  "Extract the field block at the top of a headline's text.
+Returns: :meta, an alist ((KEY . VALUE) ...); see `supertag-meta.el'."
+  (list :meta (supertag-meta-from-headline headline)))
+
 (defun supertag-extractor--content (headline _file _ctx)
   "Extract the body content of a headline, excluding sub-headlines.
-Strips any :PROPERTIES: drawers found in the content area.
+Strips any :PROPERTIES: drawers and the field block found in the content
+area: fields are data, and :content is what is read, embedded and shown as
+the note's text.
 Returns: :content (string)."
   (let* ((contents-begin (org-element-property :contents-begin headline))
          (contents-end (org-element-property :contents-end headline))
          (raw-content (if (and contents-begin contents-end)
                           (supertag--extract-node-own-content
                            headline contents-begin contents-end)
-                        "")))
+                        ""))
+         (block (supertag-meta-block-region headline)))
+    (when (and block contents-begin
+               (<= contents-begin (car block))
+               (<= (- (cdr block) contents-begin) (length raw-content)))
+      (setq raw-content
+            (concat (substring raw-content 0 (- (car block) contents-begin))
+                    (substring raw-content (- (cdr block) contents-begin)))))
     (list :content (replace-regexp-in-string
                     ":PROPERTIES:\n\\(.\\|\n\\)*?:END:\n?"
                     "" raw-content))))
@@ -2557,6 +2630,8 @@ Returns: :ref-to (list of UUID strings) and :named-links."
                                :fn #'supertag-extractor--archived)
   (supertag-extractor-register :name 'properties :priority 30
                                :fn #'supertag-extractor--properties)
+  (supertag-extractor-register :name 'meta :priority 35
+                               :fn #'supertag-extractor--meta)
   (supertag-extractor-register :name 'content :priority 40
                                :fn #'supertag-extractor--content)
   (supertag-extractor-register :name 'refs :priority 50
@@ -4109,6 +4184,8 @@ Org files are never modified."
   (interactive)
   (when (or (not (called-interactively-p 'interactive))
             (yes-or-no-p "Delete database nodes that no Org file backs? "))
+    ;; Asked by hand: a deletion declined earlier is asked about again.
+    (setq supertag-sync--declined-deletion nil)
     (let ((deleted (or (supertag-with-transaction
                          (supertag-sync-validate-nodes))
                        0)))

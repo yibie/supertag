@@ -101,7 +101,10 @@ half-finished text does not get into history.
   default); merge if behind, push if local commits are ahead. Regaining focus also triggers
   one, at most once per `supertag-git-sync-focus-pull-min-interval` (60 seconds).
 - **Offline/failure**: a failed fetch or push is reported once (not once per retry) and local
-  commits stay; the next cycle after connectivity returns pushes the backlog.
+  commits stay; the next cycle after connectivity returns pushes the backlog. When the remote
+  refuses this machine's login (no SSH key on the account, or no HTTPS credential), the message
+  says so and how to sign in (`ssh -T git@github.com`, or `gh auth login`), since retrying
+  alone cannot fix it.
 - **Unsaved buffers**: if a merge would overwrite files with unsaved edits, the merge is
   postponed and the blocking files are named; Supertag never saves, reverts or kills your
   buffers. The next cycle continues after you save. Saved-but-uncommitted Org edits are

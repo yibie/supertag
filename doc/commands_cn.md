@@ -11,6 +11,8 @@
 | 记录与整理 | `org-capture` | Org 原生记录；配合 `:supertag t` 自动补 ID（见 [初始配置](setup_cn.md)） |
 | 记录与整理 | `supertag-menu` | 按「记录 / 整理 / 查找 / 维护」分组的命令总入口 |
 | 记录与整理 | `supertag-add-tag` / `supertag-remove-tag-from-node` | 给标题加标签 / 去标签 |
+| 记录与整理 | `supertag-schema-edit` / `supertag-fields-fill` | 声明一个标签的字段 / 填写当前笔记还缺的字段（见 [字段](fields_cn.md)） |
+| 维护与修复 | `supertag-fields-migrate-preview` / `supertag-fields-migrate-apply` | 预览并将已声明的抽屉属性迁移到正文字段块（见 [字段](fields_cn.md)） |
 | 记录与整理 | `supertag-promote` | 将选区或标题按模板升格为独立节点，原处自动留链 |
 | 记录与整理 | `supertag-move-node` / `supertag-move-node-and-link` | 跨文件移动节点（后者在原处保留链接） |
 | 记录与整理 | `supertag-add-link` / `supertag-find-node` | 插入节点链接 / 按标题查找并跳转 |

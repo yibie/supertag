@@ -76,6 +76,7 @@
 ;; supertag-query.el (wrapped; build/describe also have autoload cookies)
 (declare-function supertag-add-query-block "supertag-query" ())
 (declare-function supertag-query-build "supertag-query" ())
+(declare-function supertag-view-query "supertag-view-query" (&optional sexp))
 (declare-function supertag-query-describe-syntax "supertag-query" ())
 
 ;; supertag-services-sync.el (maintenance commands use feature wrappers below)
@@ -176,6 +177,10 @@ errors propagate unchanged. DOC is the generated wrapper's docstring."
 (supertag-menu--defwrapper supertag-menu--query-build
   supertag-query supertag-query-build
   "Run `supertag-query-build', loading its feature first if needed.")
+
+(supertag-menu--defwrapper supertag-menu--view-query
+  supertag-view-query supertag-view-query
+  "Open `supertag-view-query', loading its feature first if needed.")
 
 (supertag-menu--defwrapper supertag-menu--query-describe-syntax
   supertag-query supertag-query-describe-syntax
@@ -291,7 +296,8 @@ errors propagate unchanged. DOC is the generated wrapper's docstring."
 (transient-define-prefix supertag-menu-find-more ()
   "Less-frequent commands for queries, views, and inspection."
   [["Queries"
-    ("b" "Build query"       supertag-menu--query-build)
+    ("b" "Build query"       supertag-menu--view-query)
+    ("B" "Build query in the minibuffer" supertag-menu--query-build)
     ("h" "Query syntax help" supertag-menu--query-describe-syntax)]
    ["Additional views"
     ("f" "Stream of a query"           supertag-menu--view-stream-find)]

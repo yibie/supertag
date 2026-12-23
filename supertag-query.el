@@ -4,7 +4,7 @@
 ;; supertag-query-describe-syntax. Lisp entry points include
 ;; supertag-note-query-read-node, supertag-query-node-detail,
 ;; supertag-query-node-ids and supertag-query-evaluate.
-;; Dependencies: cl-lib, subr-x, supertag-core-store, supertag-property, org, org-table.
+;; Dependencies: cl-lib, subr-x, supertag-core-store, supertag-meta, supertag-property, org, org-table.
 ;; Formula grammar, evaluation, rollups and dataset/entity read adapters live here.
 ;; Node, Tag and Relation ordinary providers load on demand; Store owns physical indexes;
 ;; Text/date/file projection scans are local reads; Tag indexes remain derived.
@@ -16,6 +16,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'supertag-core-store)
+(require 'supertag-meta) ; A node's values, drawer and fields together
 (require 'supertag-property)
 (require 'org)
 (require 'org-table)
@@ -63,7 +64,8 @@
 (defun supertag-note-query-read-node (node-id)
   "Read NODE-ID from the initialized current Store, or return nil if absent.
 Return (:id ID :node NODE :properties ENTRIES :property-count N).
-ENTRIES have :key, :name and unconverted :value, stably ordered by name.
+ENTRIES are NODE's values, its drawer properties and its fields together.
+They have :key, :name and unconverted :value, stably ordered by name.
 Empty values remain present; missing properties do not acquire defaults.
 Returned strings, conses, vectors, boolean vectors and hash tables are
 detached
@@ -107,7 +109,7 @@ length."
                  (t value))))
     (let ((node (detach (supertag-store-get-entity :nodes node-id))) entries)
       (when node
-        (cl-loop for (raw-key value) on (plist-get node :properties) by #'cddr
+        (cl-loop for (raw-key value) on (supertag-meta-node-values node) by #'cddr
                  for name = (cond ((keywordp raw-key)
                                    (substring (symbol-name raw-key) 1))
                                   ((stringp raw-key) raw-key))
@@ -263,8 +265,9 @@ FILTER is a function receiving an automation plist and returning non-nil."
     result))
 
 (defun supertag-query-property-value (node-id name)
-  "Read NODE-ID's Org property NAME with case-insensitive key matching."
-  (plist-get (plist-get (supertag-node-get node-id) :properties)
+  "Read NODE-ID's value NAME with case-insensitive key matching.
+The value is a field or an Org property, see `supertag-meta-node-values'."
+  (plist-get (supertag-meta-node-values (supertag-node-get node-id))
              (supertag-query-normalize-property-key name)))
 
 (defun supertag-query-relations-from (entity-id &optional type kind)
@@ -322,7 +325,7 @@ TYPE and KIND optionally filter the induced relation set."
     (cl-remove-if-not #'stringp (plist-get node :tags))))
 
 (defun supertag-query-node-properties (node-id)
-  "Return NODE-ID's projected Org properties in stable name order.
+  "Return NODE-ID's projected Org properties and fields in stable name order.
 Each entry contains :key, :name, and the projected :value.  Empty
 properties remain present; properties absent from the projection do not
 produce entries."
@@ -723,10 +726,13 @@ This uses indexes for O(1) lookups instead of O(n) table scans."
             (value (plist-get ast :value))
             matches)
         (dolist (pair (supertag-query-nodes (lambda (_id data) data)))
-          (let ((properties (plist-get (cdr pair) :properties)))
+          (let ((properties (supertag-meta-node-values (cdr pair))))
+            ;; A value that links to a note is found by the note's title too.
             (when (and (listp properties)
                        (plist-member properties key)
-                       (equal (plist-get properties key) value))
+                       (let ((found (plist-get properties key)))
+                         (or (equal found value)
+                             (equal (supertag-meta-plain-text found) value))))
               (push (car pair) matches))))
         (nreverse matches)))
 
@@ -848,12 +854,13 @@ string comparison otherwise."
      (t (string< (format "%s" a) (format "%s" b))))))
 
 (defun supertag-query--sort-value (node-id node key)
-  "Return the raw sort value for NODE-ID/NODE for normalized sort KEY."
+  "Return the sort value for NODE-ID/NODE for normalized sort KEY.
+A link sorts and groups by its description."
   (cond
    ((string= key "title") (plist-get node :title))
    ((string= key "created") (plist-get node :created-at))
    ((string= key "modified") (plist-get node :modified-at))
-   (t (supertag-query-property-value node-id key))))
+   (t (supertag-meta-plain-text (supertag-query-property-value node-id key)))))
 
 (defun supertag-query--sort-node-ids (node-ids key order)
   "Sort NODE-IDS by KEY per ORDER.
@@ -1143,15 +1150,15 @@ Used for generating table headers in Org Babel output."
 (defun supertag-formula-eval (ast node-id &optional resolver)
   "Evaluate AST for NODE-ID, resolving variables via RESOLVER.
 RESOLVER is a function taking a property name and returning its value.
-Without RESOLVER, variables read projected Org properties; missing keys return
-nil."
+Without RESOLVER, variables read the node's values, fields and Org properties;
+missing keys return nil."
   (pcase ast
     ((pred numberp) ast)
     (`(*number* ,n) n)
     (`(*var* ,property-name)
      (let ((value (if resolver (funcall resolver property-name)
-                    (plist-get (plist-get (supertag-store-get-entity :nodes node-id) :properties)
-                               (intern (concat ":" (upcase property-name)))))))
+                    (supertag-meta-node-value
+                     (supertag-store-get-entity :nodes node-id) property-name))))
        (if (and (stringp value)
                 (string-match-p "\\`[+-]?[0-9]+\\(?:\\.[0-9]+\\)?\\'" value))
            (string-to-number value)
@@ -1251,7 +1258,7 @@ Automation so identical inputs produce identical results."
 Canonical grammar: infix arithmetic with property references as variables,
 e.g. \"(done / total) * 100\".  Legacy {{key}}-placeholder prefix forms
 are translated first.  Variables resolve through PROPERTY-GETTER when
-supplied, otherwise through projected Org properties."
+supplied, otherwise through the entity's fields and Org properties."
   (unless (and (stringp formula-string) (not (string-empty-p formula-string)))
     (error "FORMULA-STRING must be a non-empty string"))
   (let* ((canonical (supertag-formula--canonicalize formula-string))
@@ -1259,8 +1266,7 @@ supplied, otherwise through projected Org properties."
          (resolver
           (or property-getter
               (lambda (name)
-                (plist-get (plist-get entity-data :properties)
-                           (intern (concat ":" (upcase name))))))))
+                (supertag-meta-node-value entity-data name)))))
     (supertag-formula-eval
      (supertag-formula-parse-string canonical) node-id resolver)))
 
@@ -1287,8 +1293,15 @@ This is an O(N) operation and performs a simple substring search."
       (maphash (lambda (node-id node-data)
                  (let ((title (plist-get node-data :title))
                        (content (plist-get node-data :content)))
+                   ;; Fields are part of the text a reader sees, but not of
+                   ;; the projected content.
                    (when (or (and title (string-match-p (regexp-quote search-word) (downcase title)))
-                             (and content (string-match-p (regexp-quote search-word) (downcase content))))
+                             (and content (string-match-p (regexp-quote search-word) (downcase content)))
+                             (cl-some (lambda (field)
+                                        (string-match-p
+                                         (regexp-quote search-word)
+                                         (downcase (supertag-meta-plain-text (cdr field)))))
+                                      (plist-get node-data :meta)))
                      (push node-id results))))
                nodes-ht))
     (nreverse (delete-dups results))))
@@ -1306,8 +1319,9 @@ PATTERN is a regexp matched case-insensitively."
                      (or (string-match-p pattern tag-id)
                          (and (stringp name) (string-match-p pattern name)))))
                  (plist-get node-data :tags))
-        (cl-loop for (_key value) on (plist-get node-data :properties) by #'cddr
-                 thereis (and (stringp value) (string-match-p pattern value))))))
+        (cl-loop for (_key value) on (supertag-meta-node-values node-data) by #'cddr
+                 thereis (and (stringp value)
+                              (string-match-p pattern (supertag-meta-plain-text value)))))))
 
 (defun supertag-query--nodes-mentioning (word)
   "Return the ids of nodes whose title, body, tags or property values contain WORD."
@@ -1323,7 +1337,7 @@ PATTERN is a regexp matched case-insensitively."
   "Return a hash set of the property keys any node carries."
   (let ((keys (make-hash-table :test #'eq)))
     (maphash (lambda (_id node-data)
-               (cl-loop for (key _value) on (plist-get node-data :properties)
+               (cl-loop for (key _value) on (supertag-meta-node-values node-data)
                         by #'cddr
                         do (puthash key t keys)))
              (supertag-store-get-collection :nodes))
@@ -1818,7 +1832,10 @@ reimplement parsing or execution."
     ("under" . "(under NODE) -- nodes anywhere below NODE in the outline")
     ("children" . "(children NODE) -- nodes directly under NODE")
     ("siblings" . "(siblings NODE) -- nodes that share NODE's parent")
+    ("todo"    . "(todo STATE) -- nodes in that Org TODO state")
+    ("priority" . "(priority VALUE) -- nodes with that Org priority")
     ("term"    . "(term WORD) -- full-text search over title/content")
+    ("word"    . "(word WORD) -- search over title, content, tags and properties")
     ("after"   . "(after DATE) -- nodes dated after DATE")
     ("before"  . "(before DATE) -- nodes dated before DATE")
     ("between" . "(between START END) -- nodes dated between START and END")
@@ -1912,43 +1929,68 @@ COMBINATOR is \"and\"/\"or\" (a string) or the symbol `and'/`or'."
     (supertag-query-validate sexp)
     sexp))
 
+(defun supertag-query-block--live-todo-states ()
+  "Return the Org TODO states nodes carry, then the configured keywords."
+  (let (states)
+    (dolist (pair (ignore-errors (supertag-query-nodes)))
+      (when-let* ((todo (plist-get (cdr pair) :todo)))
+        (push todo states)))
+    (dolist (sequence (bound-and-true-p org-todo-keywords))
+      (dolist (keyword (cdr-safe sequence))
+        (when (and (stringp keyword) (not (equal keyword "|")))
+          (push (replace-regexp-in-string "(.*\\'" "" keyword) states))))
+    (delete-dups (nreverse states))))
+
+(defun supertag-query-block--read-condition-args (op)
+  "Read the arguments of leaf operator OP and return its condition sexp.
+OP is an operator name from `supertag-query-block--operators'.  The
+guided builder, Stream's guided find and the Query page share these
+readers, so each operator is asked for the same way everywhere."
+  (pcase op
+    ("tag" (supertag-query-block--make-condition op (supertag-query-block--read-tag-name)))
+    ("property" (let ((key (supertag-query-block--read-property-name)))
+                  (supertag-query-block--make-condition
+                   op key (read-string (format "Value for property `%s': " key)))))
+    ("todo" (supertag-query-block--make-condition
+             op (completing-read "TODO state: "
+                                 (supertag-query-block--live-todo-states))))
+    ("priority" (supertag-query-block--make-condition
+                 op (completing-read "Priority: " '("A" "B" "C"))))
+    ((or "under" "children" "siblings")
+     (supertag-query-block--make-condition
+      op (read-string "Node ID or title: ")))
+    ((or "term" "word")
+     (supertag-query-block--make-condition op (read-string "Search term: ")))
+    ("after" (supertag-query-block--make-condition
+              op (supertag-query-block--read-date "After date")))
+    ("before" (supertag-query-block--make-condition
+               op (supertag-query-block--read-date "Before date")))
+    ("between" (supertag-query-block--make-condition
+                op
+                (supertag-query-block--read-date "Start date")
+                (supertag-query-block--read-date "End date")))
+    ("recent-days" (supertag-query-block--make-condition
+                    op (read-number "Created within the last N days: " 7)))
+    ("in-month" (supertag-query-block--make-condition
+                 op (read-string "Month (YYYY-MM): "
+                                 (format-time-string "%Y-%m"))))
+    ("in-year" (supertag-query-block--make-condition
+                op (read-string "Year (YYYY): "
+                                (format-time-string "%Y"))))
+    ((or "link" "reverse-link")
+     (let ((reference (supertag-query-block--read-link-reference)))
+       (message "Build the nested endpoint condition for %s" reference)
+       (supertag-query-block--make-condition
+        op reference (supertag-query-block--build-condition))))
+    ((or "has-link" "has-reverse-link")
+     (supertag-query-block--make-condition
+      op (supertag-query-block--read-link-reference)))
+    (_ (user-error "Unknown operator `%s'" op))))
+
 (defun supertag-query-block--build-condition ()
   "Interactively build one leaf query condition and return it as a sexp."
-  (let ((op (supertag-query-block--completing-read-operator "Condition operator: ")))
-    (pcase op
-      ("tag" (supertag-query-block--make-condition op (supertag-query-block--read-tag-name)))
-      ("property" (let ((key (supertag-query-block--read-property-name)))
-                    (supertag-query-block--make-condition
-                     op key (read-string (format "Value for property `%s': " key)))))
-      ((or "under" "children" "siblings")
-       (supertag-query-block--make-condition
-        op (read-string "Node ID or title: ")))
-      ("term" (supertag-query-block--make-condition op (read-string "Search term: ")))
-      ("after" (supertag-query-block--make-condition
-                op (supertag-query-block--read-date "After date")))
-      ("before" (supertag-query-block--make-condition
-                 op (supertag-query-block--read-date "Before date")))
-      ("between" (supertag-query-block--make-condition
-                  op
-                  (supertag-query-block--read-date "Start date")
-                  (supertag-query-block--read-date "End date")))
-      ("recent-days" (supertag-query-block--make-condition
-                      op (read-number "Created within the last N days: " 7)))
-      ("in-month" (supertag-query-block--make-condition
-                   op (read-string "Month (YYYY-MM): "
-                                   (format-time-string "%Y-%m"))))
-      ("in-year" (supertag-query-block--make-condition
-                  op (read-string "Year (YYYY): "
-                                  (format-time-string "%Y"))))
-      ((or "link" "reverse-link")
-       (let ((reference (supertag-query-block--read-link-reference)))
-         (message "Build the nested endpoint condition for %s" reference)
-         (supertag-query-block--make-condition
-          op reference (supertag-query-block--build-condition))))
-      ((or "has-link" "has-reverse-link")
-       (supertag-query-block--make-condition
-        op (supertag-query-block--read-link-reference)))
-      (_ (user-error "Unknown operator `%s'" op)))))
+  (supertag-query-block--read-condition-args
+   (supertag-query-block--completing-read-operator "Condition operator: ")))
 
 (defun supertag-query-block--present-built-query (expr)
   "Preview built query EXPR and offer copy/insert/run follow-up actions."

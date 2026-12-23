@@ -63,7 +63,7 @@ S-expression，比如 `(property "STATUS" "ready")`、`(term "emacs")`、
 
 | 动作 | 参数 | 说明 |
 |---|---|---|
-| `:update-property` | `:property` `:value`，可选 `:if-missing` | 写 Org 属性并刷新投影；带 `:if-missing` 时只在属性缺失时写 |
+| `:update-property` | `:property` `:value`，可选 `:if-missing` | 写入一个值：笔记有这个[字段](fields_cn.md)或标签声明过就写成字段，否则写成 Org 属性；带 `:if-missing` 时只在属性缺失时写 |
 | `:update-todo-state` | `:state` | 设置 TODO 关键字 |
 | `:add-tag` | `:tag` | 加标签，必要时先建立标签 |
 | `:remove-tag` | `:tag` | 移除标签；标签无法解析时跳过并记日志 |
@@ -74,8 +74,9 @@ S-expression，比如 `(property "STATUS" "ready")`、`(term "emacs")`、
 
 `:if-missing t` 时，`:update-property` 从实时 Org 源读取该属性，只有在键不存在、或值为空或全空白时才写入，
 因此规则可以表达「默认值」而不是「强制值」。不写这个参数时照旧总是写入，适合要强制某种状态的规则。
-值写 `today`（符号，不是字符串 `"today"`）时写入当天日期：格式为 `[YYYY-MM-DD 周几]`，
-只有当 Store 里该属性已有的值全是 `YYYY-MM-DD` 这种纯日期时才写纯日期。
+值写 `today`（符号，不是字符串 `"today"`）时写入当天日期：标签把它声明为日期字段时按声明的写法；
+否则格式为 `[YYYY-MM-DD 周几]`，只有当 Store 里已有的值全是活动时间戳或全是 `YYYY-MM-DD` 这种
+纯日期时才跟着那样写。
 被跳过的写入什么也不改（不动 buffer、不保存、不刷新投影），打开 `supertag-automation-verbose` 时会记日志。
 
 `:case` 的每个分支用 `:equals`／`:in`／`:match`／`:test` 之一匹配，`:actions`

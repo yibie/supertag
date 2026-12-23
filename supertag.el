@@ -32,7 +32,8 @@
 ;; Dependencies: cl-lib, org, org-id, subr-x, supertag-vault, ht, supertag-core-store,
 ;; supertag-query, supertag-core-persistence, supertag-node, supertag-tag, supertag-property,
 ;; supertag-automation,
-;; supertag-services-sync, supertag-link, supertag-mention, supertag-api, supertag-discovery,
+;; supertag-services-sync, supertag-link, supertag-mention, supertag-schema, supertag-fields,
+;; supertag-api, supertag-discovery,
 ;; supertag-view-framework, supertag-concept, supertag-view-node, supertag-view-stream,
 ;; supertag-ai, supertag-semantic, supertag-embark, supertag-migrate. Lazy Doctor and Git
 ;; entrypoints: supertag-doctor, supertag-git. ServiceOrg arrives through Node; Menu is a
@@ -126,6 +127,12 @@ Files without the selected persistent identity remain ordinary Org files."
 (require 'supertag-link)
 (require 'supertag-mention)
 
+;; --- Fields of notes ---
+(require 'supertag-schema)
+(require 'supertag-fields)
+(add-hook 'supertag-ui-completion-mode-hook #'supertag-fields-follow-completion-mode)
+(add-hook 'supertag-tag-rekey-functions #'supertag-schema-rekey-tag)
+
 ;; --- Agent-facing plain-data API (callee surface for bridges) ---
 (require 'supertag-api)
 
@@ -165,6 +172,11 @@ Files without the selected persistent identity remain ordinary Org files."
   "Toggle automatic Git synchronization for the current vault." t)
 (autoload 'supertag-git-sync-now "supertag-git"
   "Synchronize the current Supertag Git vault immediately." t)
+
+;; --- Query page ---
+;; Loaded on first use, like summary panels: it draws through TextUI.
+(autoload 'supertag-view-query "supertag-view-query"
+  "Open the Query page and build a query from groups of conditions." t)
 
 ;; --- Summary panels (optional) ---
 ;; Loaded on first use: the panels need TextUI's widgets, which the rest of

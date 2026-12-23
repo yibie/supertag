@@ -4,10 +4,11 @@
 ;;           supertag-view-walk-expand, supertag-view-walk-collapse,
 ;;           supertag-view-walk-copy-route.
 ;; Lisp entry points: supertag-view-walk-state, supertag-view-walk-expand-in,
-;;                    supertag-view-walk-scene, supertag-view-walk-rows.
+;;                    supertag-view-walk-scene, supertag-view-walk-rows,
+;;                    supertag-view-walk-layout.
 ;; Dependencies: cl-lib, subr-x, seq, supertag-core-store, supertag-node,
-;; supertag-semantic (similarity), supertag-view-framework (faces); the view is
-;; rendered by Discovery, which owns the buffer.
+;; supertag-semantic (similarity), supertag-view-framework (faces).  Discovery
+;; opens a walk with `w'; the walk owns its own buffer.
 
 ;;; Commentary:
 ;; Discovery already opens on a random sample of notes.  A walk turns one of
@@ -15,9 +16,9 @@
 ;; keeping the route visible: cross-tag adjacency, and the path itself, which
 ;; no other view gives.
 ;;
-;; The module holds one state and two renderings of it.  `supertag-view-walk-
-;; scene' turns the state into geometry without touching a frame, so the text
-;; renderer, the SVG renderer and the tests all read the same numbers.
+;; The module holds one state and a text rendering of it that grows to the
+;; right.  `supertag-view-walk-layout' turns the state into lines without
+;; touching a frame, so the buffer and the tests read the same text.
 ;;
 ;; Similarity proposes, never identity: nothing here writes to the Store, and
 ;; nothing is saved.  A trail that must be maintained would be the second data
@@ -33,17 +34,20 @@
 
 (declare-function supertag-semantic--ensure "supertag-semantic" ())
 (declare-function supertag-goto-node "supertag-node" (id &optional other-window))
-(declare-function supertag-view-walk-svg--data "supertag-view-walk-svg"
-                  (scene width palette &optional cursor-id-holder))
-(declare-function supertag-view-walk-svg--palette "supertag-view-walk-svg" ())
-(declare-function supertag-view-walk-svg--row-height "supertag-view-walk-svg" ())
 (declare-function supertag-semantic--node "supertag-semantic" (id))
 (declare-function supertag-semantic--hash "supertag-semantic" (node))
 (declare-function supertag-semantic--score "supertag-semantic" (a b))
+(declare-function supertag-semantic--queue "supertag-semantic" (id))
+(declare-function supertag-discovery "supertag-discovery" ())
+(declare-function meow-mode "meow" (&optional arg))
+(declare-function evil-local-mode "evil" (&optional arg))
+(declare-function supertag-semantic--schedule "supertag-semantic" ())
 (declare-function supertag-store-get-collection "supertag-core-store" (name))
 (defvar supertag-semantic--vectors)
 (defvar supertag-semantic-model)
 (defvar supertag-semantic-enabled)
+(defvar supertag-semantic--paused)
+(defvar supertag-semantic--error)
 
 (defgroup supertag-view-walk nil
   "A semantic trail through the vault."
@@ -60,7 +64,9 @@ the reader learns nothing new."
   :type 'natnum :group 'supertag-view-walk)
 
 (defcustom supertag-view-walk-column-width 34
-  "Width in cells of one depth column in the scene."
+  "Widest a depth column gets, in cells.
+Columns are narrower when the window cannot hold every depth at this
+width; see `supertag-view-walk-min-column-width'."
   :type 'natnum :group 'supertag-view-walk)
 
 (defcustom supertag-view-walk-include-archived nil
@@ -197,15 +203,35 @@ meaning is unavailable, else nil."
      (t
       (supertag-view-walk--score-candidates state id node)))))
 
+(defun supertag-view-walk--embed-now (id stale)
+  "Ask for ID's vector now and return the status that says so.
+STALE is non-nil when ID has a vector its text no longer matches.  A
+paused or failed embedding round is not restarted here; the status names
+the command that does.  Otherwise ID is queued like the Similar section
+of the node view queues its node, so the next expansion can answer."
+  (let ((what (if stale "This node's text changed; its vector is stale"
+                "This node has no vector yet")))
+    (cond
+     ((and (boundp 'supertag-semantic--error) supertag-semantic--error)
+      (format "%s; embedding stopped: %s.  M-x supertag-semantic-resume."
+              what supertag-semantic--error))
+     ((and (boundp 'supertag-semantic--paused) supertag-semantic--paused)
+      (format "%s; embedding is paused.  M-x supertag-semantic-resume." what))
+     ((and (fboundp 'supertag-semantic--queue)
+           (fboundp 'supertag-semantic--schedule))
+      (supertag-semantic--queue id)
+      (supertag-semantic--schedule)
+      (format "%s; embedding it now.  Press e again in a moment." what))
+     (t (format "%s." what)))))
+
 (defun supertag-view-walk--score-candidates (state id node)
   "Return (ENTRIES . STATUS) scoring STATE's index against NODE, reached by ID."
   (let* ((vectors supertag-semantic--vectors)
          (entry (gethash id vectors)))
     (cond
-     ((not entry)
-      (cons nil "This node has no vector yet."))
-     ((not (equal (car entry) (supertag-semantic--hash node)))
-      (cons nil "This node's text changed; its vector is stale."))
+     ((or (not entry)
+          (not (equal (car entry) (supertag-semantic--hash node))))
+      (cons nil (supertag-view-walk--embed-now id (and entry t))))
      (t
       (let ((source (cdr entry))
             (path (supertag-view-walk--path state id))
@@ -400,11 +426,153 @@ The marker names the branch corner of a child row, or nil for the root."
                      (t "├─")))))
      rows)))
 
+;;; Rightward layout
+;;
+;; The trail grows to the right, one column per depth.  A first child sits
+;; on its parent's line and the later children stack below it, so the
+;; branch reads left to right:
+;;
+;;   Root note ────┬─ First neighbour ───┬─ A deeper note
+;;                 │                     └─ Another one
+;;                 ├─ Second neighbour
+;;                 └─ Third neighbour
+;;
+;; The layout is a pure function of the state and the width, so the tests
+;; read the same lines the buffer shows.
+
+(defcustom supertag-view-walk-min-column-width 14
+  "Narrowest a depth column may get before older columns fold away.
+When the window cannot hold every depth at this width, the columns left of
+the selection give way, and the route to them shows as one line above."
+  :type 'natnum :group 'supertag-view-walk)
+
+(defconst supertag-view-walk--gutter 4
+  "Width of the connector between two depth columns.")
+
+(defun supertag-view-walk--depth (state id)
+  "Return ID's depth in STATE."
+  (or (plist-get (supertag-view-walk--entry state id) :depth) 0))
+
+(defun supertag-view-walk--lines-of (state order)
+  "Return (LINE-OF . COUNT) placing ORDER's ids of STATE on lines.
+A first child shares its parent's line; every other id opens a new one."
+  (let ((line-of (make-hash-table :test 'equal))
+        (count 0))
+    (dolist (id order)
+      (let ((parent (plist-get (supertag-view-walk--entry state id) :parent)))
+        (if (and parent
+                 (gethash parent line-of)
+                 (equal id (car (supertag-view-walk--children state parent))))
+            (puthash id (gethash parent line-of) line-of)
+          (puthash id count line-of)
+          (setq count (1+ count)))))
+    (cons line-of count)))
+
+(defun supertag-view-walk--fit (text width)
+  "Return TEXT cut to WIDTH display cells, ending in … when cut."
+  (let ((text (replace-regexp-in-string "[\n\t]+" " " (or text ""))))
+    (if (<= (string-width text) width)
+        text
+      (truncate-string-to-width text width nil nil "…"))))
+
+(defun supertag-view-walk-layout (state width &optional selection)
+  "Return STATE laid out to the right in WIDTH cells around SELECTION.
+The result is (:lines LINES :start S :columns N :column-width W :crumbs IDS).
+Each line is a list of segments (KIND TEXT ID): KIND `title' names a node
+ID, `fill' and `gutter' are connector text.  Depths before S are folded;
+CRUMBS are the selection's ancestors in them, root first."
+  (let* ((order (supertag-view-walk--pre-order state))
+         (placed (supertag-view-walk--lines-of state order))
+         (line-of (car placed))
+         (count (cdr placed))
+         (gutter supertag-view-walk--gutter)
+         (deepest (apply #'max 0 (mapcar (lambda (id) (supertag-view-walk--depth state id))
+                                         order)))
+         (selected (or (and selection (gethash selection line-of) selection)
+                       (plist-get state :root)))
+         (selected-depth (if selected (supertag-view-walk--depth state selected) 0))
+         (fit (max 1 (/ (+ width gutter)
+                        (+ (max 1 supertag-view-walk-min-column-width) gutter))))
+         (columns (min fit (1+ deepest)))
+         ;; Keep the selection and, room permitting, one column after it.
+         (start (min selected-depth
+                     (max 0 (min (- (+ selected-depth 2) columns)
+                                 (- (1+ deepest) columns)))))
+         (column-width (max 1 (min supertag-view-walk-column-width
+                                   (/ (- width (* gutter (1- columns))) columns))))
+         (grid (make-vector count nil))
+         (bars (make-hash-table :test 'equal))
+         lines)
+    (dotimes (line count) (aset grid line (make-vector columns nil)))
+    (dolist (id order)
+      (let ((column (- (supertag-view-walk--depth state id) start)))
+        (when (and (>= column 0) (< column columns))
+          (aset (aref grid (gethash id line-of)) column id))))
+    ;; A vertical bar joins the children of one parent across the lines
+    ;; between its first and its last child.
+    (dolist (id order)
+      (let ((children (supertag-view-walk--children state id))
+            (column (- (1+ (supertag-view-walk--depth state id)) start)))
+        (when (and (cdr children) (> column 0) (< column columns))
+          (cl-loop for line from (1+ (gethash (car children) line-of))
+                   below (gethash (car (last children)) line-of)
+                   unless (aref (aref grid line) column)
+                   do (puthash (cons line column) t bars)))))
+    (dotimes (line count)
+      (let ((row (aref grid line))
+            (segments nil)
+            (visible nil))
+        (dotimes (column columns)
+          (let ((id (aref row column)))
+            (when (> column 0)
+              (let* ((parent (and id (plist-get (supertag-view-walk--entry state id) :parent)))
+                     (siblings (and parent (supertag-view-walk--children state parent))))
+                (push (list 'gutter
+                            (cond
+                             ((and id (equal id (car siblings)))
+                              (if (cdr siblings) "─┬─ " "─── "))
+                             ((and id (equal id (car (last siblings)))) " └─ ")
+                             (id " ├─ ")
+                             ((gethash (cons line column) bars) " │  ")
+                             (t "    "))
+                            nil)
+                      segments)
+                (when (gethash (cons line column) bars) (setq visible t))))
+            (if (not id)
+                (push (list 'fill (make-string column-width ?\s) nil) segments)
+              (setq visible t)
+              (let* ((branch (supertag-view-walk--children state id))
+                     (title (or (plist-get (supertag-view-walk--node id) :title) id))
+                     (label (supertag-view-walk--fit title (max 1 (1- column-width))))
+                     (room (- column-width (string-width label))))
+                (push (list 'title label id) segments)
+                (push (list 'fill
+                            (if (and branch (> room 1))
+                                (concat " " (make-string (1- room) ?─))
+                              (make-string (max 0 room) ?\s))
+                            nil)
+                      segments)))))
+        (when visible
+          (push (nreverse segments) lines))))
+    (list :lines (nreverse lines)
+          :start start
+          :columns columns
+          :column-width column-width
+          :crumbs (and selected
+                       (seq-filter (lambda (id) (< (supertag-view-walk--depth state id) start))
+                                   (supertag-view-walk--path state selected))))))
+
+(defun supertag-view-walk-layout-text (layout)
+  "Return LAYOUT's lines as plain strings, trailing blanks removed."
+  (mapcar (lambda (segments)
+            (string-trim-right (mapconcat #'cadr segments "")))
+          (plist-get layout :lines)))
+
 ;;; The view buffer
 ;;
-;; A trail is its own buffer, in plain `special-mode' rather than TextUI: the
-;; image is inserted whole and takes a keymap, so the mouse lands on a node
-;; instead of on a slice TextUI would have to count.
+;; A trail is its own buffer in `special-mode'.  Every title is a button:
+;; clicking it, or RET on it, opens or closes its branch, and moving point
+;; onto a title selects it.
 
 (defvar-local supertag-view-walk--state nil
   "The trail this buffer shows.")
@@ -412,16 +580,17 @@ The marker names the branch corner of a child row, or nil for the root."
 (defvar-local supertag-view-walk--selection nil
   "The node the cursor and the buttons act on.")
 
-(defvar supertag-view-walk-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [mouse-1] #'supertag-view-walk-mouse-select)
-    (define-key map [double-mouse-1] #'supertag-view-walk-mouse-expand)
-    map)
-  "Mouse map for the image in a walk buffer.")
+(defvar-local supertag-view-walk--width nil
+  "The width the buffer was last laid out to.")
 
 (defun supertag-view-walk--ids ()
   "Return the visible ids of this buffer's trail, in row order."
-  (mapcar #'cadr (supertag-view-walk-rows supertag-view-walk--state)))
+  (supertag-view-walk--pre-order supertag-view-walk--state))
+
+(defun supertag-view-walk--current ()
+  "Return the selected node, or the root."
+  (or supertag-view-walk--selection
+      (plist-get supertag-view-walk--state :root)))
 
 (defun supertag-view-walk--redraw ()
   "Re-render this buffer from its state and selection."
@@ -438,6 +607,8 @@ The marker names the branch corner of a child row, or nil for the root."
       (user-error "No note to start the trail from"))
     (pop-to-buffer (get-buffer-create "*Supertag Walk*"))
     (supertag-view-walk-mode)
+    ;; A global modal mode switches itself back on after the mode hooks.
+    (supertag-view-walk--release-modal-keys)
     (setq supertag-view-walk--state (supertag-view-walk-state id)
           supertag-view-walk--selection id)
     (supertag-view-walk--redraw)))
@@ -454,23 +625,56 @@ The marker names the branch corner of a child row, or nil for the root."
                acc)))
     (and ids (nth (random (length ids)) ids))))
 
+(defun supertag-view-walk--choose (id)
+  "Select ID and redraw."
+  (when id
+    (setq supertag-view-walk--selection id)
+    (supertag-view-walk--redraw)))
+
+(defun supertag-view-walk-row-step (state id delta)
+  "Return the note DELTA rows from ID in STATE, or ID at an edge.
+Like a cursor, the step keeps its column: it goes to the nearest note
+of ID's depth DELTA notes away in that direction, passing the rows of an
+open branch.  When the column holds no further note, it falls back to
+the next drawn row, taking that row's note nearest ID's depth.  A first
+child shares its parent's row, so tree order would move right instead."
+  (let* ((order (supertag-view-walk--pre-order state))
+         (line-of (car (supertag-view-walk--lines-of state order)))
+         (line (gethash id line-of))
+         (depth (supertag-view-walk--depth state id))
+         (column (sort (seq-filter (lambda (each)
+                                     (= depth (supertag-view-walk--depth state each)))
+                                   (copy-sequence order))
+                       (lambda (a b) (< (gethash a line-of) (gethash b line-of)))))
+         (place (cl-position id column :test #'equal))
+         (beside (and place (<= 0 (+ place delta)) (nth (+ place delta) column)))
+         (rows (delete-dups (sort (mapcar (lambda (each) (gethash each line-of)) order) #'<)))
+         (index (cl-position line rows))
+         (target (and index
+                      (nth (max 0 (min (1- (length rows)) (+ index delta))) rows))))
+    (cond
+     (beside beside)
+     ((or (null target) (eql target line)) id)
+     (t
+      (car (sort (seq-filter (lambda (each) (eql (gethash each line-of) target)) order)
+                 (lambda (a b)
+                   (< (abs (- (supertag-view-walk--depth state a) depth))
+                      (abs (- (supertag-view-walk--depth state b) depth))))))))))
+
 (defun supertag-view-walk-select (delta)
-  "Move the selection DELTA rows and redraw the cursor."
-  (let* ((ids (supertag-view-walk--ids))
-         (current (or supertag-view-walk--selection (plist-get supertag-view-walk--state :root)))
-         (index (or (cl-position current ids :test #'equal) 0))
-         (next (nth (max 0 (min (1- (length ids)) (+ index delta))) ids)))
-    (when next
-      (setq supertag-view-walk--selection next)
-      (supertag-view-walk--redraw))))
+  "Move the selection DELTA screen rows and redraw the cursor."
+  (when supertag-view-walk--state
+    (supertag-view-walk--choose
+     (supertag-view-walk-row-step supertag-view-walk--state
+                                  (supertag-view-walk--current) delta))))
 
 (defun supertag-view-walk-next-node ()
-  "Select the next row of the trail."
+  "Select the note on the row below."
   (interactive)
   (supertag-view-walk-select 1))
 
 (defun supertag-view-walk-previous-node ()
-  "Select the previous row of the trail."
+  "Select the note on the row above."
   (interactive)
   (supertag-view-walk-select -1))
 
@@ -479,13 +683,9 @@ The marker names the branch corner of a child row, or nil for the root."
   (interactive)
   (unless supertag-view-walk--state
     (user-error "No trail open"))
-  (let ((id (or supertag-view-walk--selection
-                (plist-get supertag-view-walk--state :root))))
+  (let ((id (supertag-view-walk--current)))
     (setq supertag-view-walk--state
           (supertag-view-walk-expand-in supertag-view-walk--state id))
-    ;; A new child is the reason the reader pressed the key; select the first.
-    (when-let* ((child (car (gethash id (plist-get supertag-view-walk--state :edges)))))
-      (setq supertag-view-walk--selection child))
     (supertag-view-walk--redraw)
     (when-let* ((status (plist-get supertag-view-walk--state :status)))
       (message "%s" status))))
@@ -497,9 +697,60 @@ The marker names the branch corner of a child row, or nil for the root."
     (user-error "No trail open"))
   (setq supertag-view-walk--state
         (supertag-view-walk-collapse-in supertag-view-walk--state
-                                        (or supertag-view-walk--selection
-                                            (plist-get supertag-view-walk--state :root))))
+                                        (supertag-view-walk--current)))
   (supertag-view-walk--redraw))
+
+(defun supertag-view-walk-toggle ()
+  "Open the selected note's branch, or close it when it is open."
+  (interactive)
+  (unless supertag-view-walk--state
+    (user-error "No trail open"))
+  (if (supertag-view-walk--children supertag-view-walk--state
+                                     (supertag-view-walk--current))
+      (supertag-view-walk-collapse)
+    (supertag-view-walk-expand)))
+
+(defun supertag-view-walk-child ()
+  "Step right: into the selected note's first child, expanding it first."
+  (interactive)
+  (unless supertag-view-walk--state
+    (user-error "No trail open"))
+  (unless (supertag-view-walk--children supertag-view-walk--state
+                                        (supertag-view-walk--current))
+    (supertag-view-walk-expand))
+  (supertag-view-walk--choose
+   (car (supertag-view-walk--children supertag-view-walk--state
+                                      (supertag-view-walk--current)))))
+
+(defun supertag-view-walk-parent ()
+  "Step left: to the selected note's parent."
+  (interactive)
+  (supertag-view-walk--choose
+   (plist-get (supertag-view-walk--entry supertag-view-walk--state
+                                         (supertag-view-walk--current))
+              :parent)))
+
+(defun supertag-view-walk--sibling (delta)
+  "Select the sibling DELTA places from the selection."
+  (let* ((id (supertag-view-walk--current))
+         (parent (plist-get (supertag-view-walk--entry supertag-view-walk--state id)
+                            :parent))
+         (siblings (and parent (supertag-view-walk--children
+                                supertag-view-walk--state parent)))
+         (index (cl-position id siblings :test #'equal)))
+    (when index
+      (supertag-view-walk--choose
+       (nth (max 0 (min (1- (length siblings)) (+ index delta))) siblings)))))
+
+(defun supertag-view-walk-next-sibling ()
+  "Select the next note of the same branch."
+  (interactive)
+  (supertag-view-walk--sibling 1))
+
+(defun supertag-view-walk-previous-sibling ()
+  "Select the previous note of the same branch."
+  (interactive)
+  (supertag-view-walk--sibling -1))
 
 (defun supertag-view-walk-new-root ()
   "Start the trail again from a random note."
@@ -513,18 +764,24 @@ The marker names the branch corner of a child row, or nil for the root."
 (defun supertag-view-walk-open-node ()
   "Visit the selected note in its Org buffer."
   (interactive)
-  (when-let* ((id (or supertag-view-walk--selection
-                      (plist-get supertag-view-walk--state :root))))
+  (when-let* ((id (supertag-view-walk--current)))
     (supertag-goto-node id)))
+
+(defun supertag-view-walk-back-to-discovery ()
+  "Return to the Discovery buffer, opening Discovery when it is gone."
+  (interactive)
+  (let ((buffer (get-buffer "*Supertag Discovery*")))
+    (if (buffer-live-p buffer)
+        (pop-to-buffer buffer)
+      (supertag-discovery))))
 
 (defun supertag-view-walk-copy-route ()
   "Copy the route from the root to the selected note as Org links."
   (interactive)
   (unless supertag-view-walk--state
     (user-error "No trail open"))
-  (let* ((id (or supertag-view-walk--selection
-                  (plist-get supertag-view-walk--state :root)))
-         (route (supertag-view-walk-route supertag-view-walk--state id)))
+  (let ((route (supertag-view-walk-route supertag-view-walk--state
+                                         (supertag-view-walk--current))))
     (kill-new (mapconcat (lambda (step)
                            (format "[[id:%s][%s]]"
                                    (car step)
@@ -532,29 +789,6 @@ The marker names the branch corner of a child row, or nil for the root."
                          route "\n"))
     (message "Copied %d step%s of the route" (length route)
              (if (= 1 (length route)) "" "s"))))
-
-(defun supertag-view-walk--row-at (event)
-  "Return the node the mouse EVENT landed on, reading the image's y."
-  (let* ((start (event-start event))
-         (y (cdr (ignore-errors (posn-object-x-y start))))
-         (ids (supertag-view-walk--ids))
-         (height (supertag-view-walk-svg--row-height)))
-    (when (and (numberp y) (> (length ids) 0))
-      (nth (max 0 (min (1- (length ids)) (floor (/ y (float height))))) ids))))
-
-(defun supertag-view-walk-mouse-select (event)
-  "Select the row the mouse EVENT landed on."
-  (interactive "e")
-  (when-let* ((id (supertag-view-walk--row-at event)))
-    (setq supertag-view-walk--selection id)
-    (supertag-view-walk--redraw)))
-
-(defun supertag-view-walk-mouse-expand (event)
-  "Select and expand the row the mouse EVENT landed on."
-  (interactive "e")
-  (when-let* ((id (supertag-view-walk--row-at event)))
-    (setq supertag-view-walk--selection id)
-    (supertag-view-walk-expand)))
 
 (defun supertag-view-walk--button (label command)
   "Insert a button named LABEL running COMMAND."
@@ -564,82 +798,221 @@ The marker names the branch corner of a child row, or nil for the root."
                       'action (lambda (&rest _) (call-interactively command)))
   (insert " "))
 
-(defun supertag-view-walk--text-rows (rows)
-  "Insert ROWS as an indented outline, for a frame without images."
-  (dolist (row rows)
-    (pcase-let ((`(,depth ,id ,title ,band ,marker) row))
-      (let* ((guides (make-string (max 0 (1- depth)) ?│))
-             (head (if (> depth 0) (concat guides (or marker "├─") " ") ""))
-             (label (pcase band
-                      ('strong "STRONG")
-                      ('related "RELATED")
-                      ('exploratory "EXPLORATORY")
-                      (_ ""))))
-        (insert (propertize head 'face 'supertag-view-mute)
-                (propertize title 'face (if (equal id supertag-view-walk--selection)
-                                            'supertag-view-chip1
-                                          'supertag-view-entry)
-                            'node-id id 'supertag-entity-id id)
-                (if (string-empty-p label) "" (concat "  " label))
-                "\n")))))
+(defun supertag-view-walk--title-action (button)
+  "Select the note BUTTON names and open or close its branch."
+  (setq supertag-view-walk--selection (button-get button 'node-id))
+  (supertag-view-walk-toggle))
+
+(defvar supertag-view-walk-title-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-2] #'push-button)
+    map)
+  "Keymap on titles: a click opens or closes the branch.
+RET is left to the mode, which visits the note.")
+
+(defun supertag-view-walk--insert-title (label id)
+  "Insert LABEL as the button for node ID."
+  (let ((title (or (plist-get (supertag-view-walk--node id) :title) id)))
+    (insert-text-button label
+                        'face (if (equal id (supertag-view-walk--current))
+                                  'supertag-view-chip1
+                                'widget-button)
+                        'node-id id
+                        'supertag-entity-id id
+                        'supertag-view-walk-title t
+                        'follow-link t
+                        'keymap supertag-view-walk-title-map
+                        'help-echo title
+                        'action #'supertag-view-walk--title-action)))
+
+(defun supertag-view-walk--band-label (band)
+  "Return BAND's label, or nil for the root."
+  (pcase band
+    ('strong "STRONG")
+    ('related "RELATED")
+    ('exploratory "EXPLORATORY")))
+
+(defun supertag-view-walk--insert-detail (state id width)
+  "Insert the full title and relation of ID in STATE, cut to WIDTH."
+  (let* ((entry (supertag-view-walk--entry state id))
+         (node (supertag-view-walk--node id))
+         (band (supertag-view-walk--band-label (plist-get entry :band)))
+         (score (plist-get entry :score))
+         (file (plist-get node :file)))
+    (insert (propertize (supertag-view-walk--fit (or (plist-get node :title) id) width)
+                        'face 'supertag-view-entry)
+            "\n")
+    (when band
+      (insert (propertize (format " %s " band) 'face 'supertag-view-chip3))
+      (when (numberp score)
+        (insert (propertize (format "  %.2f" score) 'face 'supertag-view-mute))))
+    (when file
+      (insert (if band "  " "")
+              (propertize (supertag-view-walk--fit (file-name-nondirectory file)
+                                                   (max 1 (- width 24)))
+                          'face 'supertag-view-mute)))
+    (insert "\n")))
+
+(defun supertag-view-walk--fit-pixels (label cells face)
+  "Return LABEL cut until, drawn in FACE, it fits CELLS columns of pixels.
+CJK and ambiguous-width glyphs can be wider on screen than their
+`string-width'; a title that overflows its column pushes the connectors
+after it out of line."
+  (if (not (and (display-graphic-p) (fboundp 'string-pixel-width)))
+      label
+    (let ((budget (* cells (frame-char-width))))
+      (while (and (> (string-width label) 1)
+                  (> (string-pixel-width (propertize label 'face face)) budget))
+        (setq label (truncate-string-to-width
+                     label (1- (string-width label)) nil nil "…")))
+      label)))
+
+(defun supertag-view-walk--pin (text column)
+  "Return TEXT with its leading blank stretched to end at COLUMN.
+Connectors then start on their grid column whatever the titles before
+them measure in pixels."
+  (if (and (> (length text) 0) (eq (aref text 0) ?\s))
+      (let ((text (copy-sequence text)))
+        (put-text-property 0 1 'display `(space :align-to ,(1+ column)) text)
+        text)
+    text))
+
+(defun supertag-view-walk--window-width ()
+  "Return the width to lay this buffer out to."
+  (let ((window (get-buffer-window (current-buffer))))
+    (max 20 (1- (if window (window-body-width window) 80)))))
 
 (defun supertag-view-walk-render ()
-  "Draw this buffer: masthead, actions, the trail, the keys."
+  "Draw this buffer: masthead, actions, the trail, the selection, the keys."
+  (interactive)
   (let* ((inhibit-read-only t)
          (state supertag-view-walk--state)
-         (rows (and state (supertag-view-walk-rows state)))
-         (expanded (and state (length (seq-filter (lambda (id)
-                                                    (gethash id (plist-get state :expanded)))
-                                                  (mapcar #'cadr rows)))))
-         (status (plist-get state :status)))
+         (width (supertag-view-walk--window-width))
+         (selected (and state (supertag-view-walk--current)))
+         (layout (and state (supertag-view-walk-layout state width selected)))
+         (order (and state (supertag-view-walk--pre-order state)))
+         (expanded (and state (cl-count-if (lambda (id)
+                                             (gethash id (plist-get state :expanded)))
+                                           order)))
+         (status (plist-get state :status))
+         (target nil))
+    (setq supertag-view-walk--width width)
     (erase-buffer)
-    (insert (propertize "SUPERTAG / WALK" 'face 'supertag-view-chip1) "  "
-            (propertize (format "%d NOTES  %d EXPANDED" (length rows) (or expanded 0))
+    (insert (propertize " SUPERTAG / WALK " 'face 'supertag-view-chip1) "  "
+            (propertize (format " %d NOTES / %d OPEN " (length order) (or expanded 0))
                         'face 'supertag-view-chip3)
             "\n\n")
-    (supertag-view-walk--button " NEW ROOT " #'supertag-view-walk-new-root)
-    (supertag-view-walk--button " EXPAND " #'supertag-view-walk-expand)
-    (supertag-view-walk--button " COLLAPSE " #'supertag-view-walk-collapse)
-    (supertag-view-walk--button " COPY ROUTE " #'supertag-view-walk-copy-route)
+    (supertag-view-walk--button "[ OPEN ]" #'supertag-view-walk-open-node)
+    (supertag-view-walk--button "[ EXPAND ]" #'supertag-view-walk-expand)
+    (supertag-view-walk--button "[ COLLAPSE ]" #'supertag-view-walk-collapse)
+    (supertag-view-walk--button "[ COPY ROUTE ]" #'supertag-view-walk-copy-route)
+    (supertag-view-walk--button "[ NEW ROOT ]" #'supertag-view-walk-new-root)
     (insert "\n\n")
-    (if (and (display-graphic-p)
-             (require 'supertag-view-walk-svg nil t))
-        (let* ((walk (plist-put (copy-sequence state) :cursor supertag-view-walk--selection))
-               (pixels (window-body-width nil t))
-               (svg (supertag-view-walk-svg--data
-                     (supertag-view-walk-scene state)
-                     pixels (supertag-view-walk-svg--palette) walk))
-               (beg (point)))
-          (insert-image (create-image svg 'svg t :scale 1))
-          (insert "\n")
-          (add-text-properties beg (point) (list 'keymap supertag-view-walk-map)))
-      (if rows
-          (supertag-view-walk--text-rows rows)
-        (insert "No notes on the trail.")))
+    (if (not layout)
+        (insert "No notes on the trail.\n")
+      (when-let* ((crumbs (plist-get layout :crumbs)))
+        (insert (propertize
+                 (supertag-view-walk--fit
+                  (concat (mapconcat (lambda (id)
+                                       (or (plist-get (supertag-view-walk--node id) :title) id))
+                                     crumbs " › ")
+                          " ›")
+                  width)
+                 'face 'supertag-view-mute)
+                "\n"))
+      (dolist (segments (plist-get layout :lines))
+        (let ((line-start (point))
+              (column 0))
+          (dolist (segment segments)
+            (pcase-let ((`(,kind ,text ,id) segment))
+              (if (eq kind 'title)
+                  (progn
+                    (when (equal id selected) (setq target (point)))
+                    (supertag-view-walk--insert-title
+                     (supertag-view-walk--fit-pixels
+                      text (string-width text)
+                      (if (equal id selected) 'supertag-view-chip1 'widget-button))
+                     id))
+                (insert (supertag-view-walk--pin
+                         (propertize text 'face 'supertag-view-mute)
+                         column))))
+            (setq column (+ column (string-width (cadr segment)))))
+          ;; Blank cells after the last title are padding, not content.
+          (let ((end (point)))
+            (skip-chars-backward " " line-start)
+            (delete-region (point) end))
+          (insert "\n")))
+      (insert "\n")
+      (supertag-view-walk--insert-detail state selected width))
     (when status
-      (insert "\n" (propertize status 'face 'supertag-view-mute)))
+      (insert "\n" (propertize (supertag-view-walk--fit status width)
+                               'face 'supertag-view-mute)
+              "\n"))
     (insert "\n" (propertize
-                   "RET Open   e Expand   b Collapse   c Copy route   S New root   n/p Select   g Redraw   q Quit"
-                   'face 'supertag-view-mute))
-    (goto-char (point-min))))
+                  (supertag-view-walk--fit
+                   "hjkl Move  e Expand  b Collapse  RET Visit  c Route  S New  d Discovery  q Quit"
+                   width)
+                  'face 'supertag-view-mute))
+    (goto-char (or target (point-min)))))
+
+(defun supertag-view-walk--follow-point ()
+  "Select the title point moved onto, so TAB and the mouse pick a note."
+  (when-let* ((id (and (get-text-property (point) 'supertag-view-walk-title)
+                       (get-text-property (point) 'node-id))))
+    (unless (equal id supertag-view-walk--selection)
+      (supertag-view-walk--choose id))))
+
+(defun supertag-view-walk--resize (window)
+  "Lay the buffer out again when WINDOW's width changed."
+  (with-current-buffer (window-buffer window)
+    (when (and supertag-view-walk--state
+               (not (equal supertag-view-walk--width
+                           (supertag-view-walk--window-width))))
+      (supertag-view-walk--redraw))))
+
+(defun supertag-view-walk--release-modal-keys ()
+  "Turn off meow and evil here, so hjkl reach the walk's own commands."
+  (when (bound-and-true-p meow-mode)
+    (meow-mode -1))
+  (when (bound-and-true-p evil-local-mode)
+    (ignore-errors (evil-local-mode -1))))
 
 (define-derived-mode supertag-view-walk-mode special-mode "Walk"
-  "Major mode for a semantic trail.
-The image is the trail: the mouse selects a row and expands it, and the
-keys do the same without a pointer."
+  "Major mode for a semantic trail that grows to the right.
+h and l step to the parent and into the branch, j and k move down
+and up.  e expands the note at point, b collapses it, RET visits it,
+d returns to Discovery.  A click on a title opens or closes its branch."
   :group 'supertag-view-walk
   (setq-local buffer-read-only t
-              truncate-lines t)
+              truncate-lines t
+              cursor-type 'box)
+  (supertag-view-walk--release-modal-keys)
+  (add-hook 'post-command-hook #'supertag-view-walk--follow-point nil t)
+  (add-hook 'window-size-change-functions #'supertag-view-walk--resize nil t)
   (when supertag-view-walk--state
     (supertag-view-walk--redraw)))
 
 (define-key supertag-view-walk-mode-map (kbd "RET") #'supertag-view-walk-open-node)
+(define-key supertag-view-walk-mode-map (kbd "o") #'supertag-view-walk-open-node)
 (define-key supertag-view-walk-mode-map (kbd "e") #'supertag-view-walk-expand)
 (define-key supertag-view-walk-mode-map (kbd "b") #'supertag-view-walk-collapse)
 (define-key supertag-view-walk-mode-map (kbd "c") #'supertag-view-walk-copy-route)
 (define-key supertag-view-walk-mode-map (kbd "S") #'supertag-view-walk-new-root)
 (define-key supertag-view-walk-mode-map (kbd "n") #'supertag-view-walk-next-node)
 (define-key supertag-view-walk-mode-map (kbd "p") #'supertag-view-walk-previous-node)
+(define-key supertag-view-walk-mode-map (kbd "<down>") #'supertag-view-walk-next-node)
+(define-key supertag-view-walk-mode-map (kbd "<up>") #'supertag-view-walk-previous-node)
+(define-key supertag-view-walk-mode-map (kbd "<right>") #'supertag-view-walk-child)
+(define-key supertag-view-walk-mode-map (kbd "l") #'supertag-view-walk-child)
+(define-key supertag-view-walk-mode-map (kbd "<left>") #'supertag-view-walk-parent)
+(define-key supertag-view-walk-mode-map (kbd "h") #'supertag-view-walk-parent)
+(define-key supertag-view-walk-mode-map (kbd "j") #'supertag-view-walk-next-node)
+(define-key supertag-view-walk-mode-map (kbd "k") #'supertag-view-walk-previous-node)
+(define-key supertag-view-walk-mode-map (kbd "J") #'supertag-view-walk-next-sibling)
+(define-key supertag-view-walk-mode-map (kbd "K") #'supertag-view-walk-previous-sibling)
+(define-key supertag-view-walk-mode-map (kbd "d") #'supertag-view-walk-back-to-discovery)
+(define-key supertag-view-walk-mode-map (kbd "TAB") #'forward-button)
+(define-key supertag-view-walk-mode-map (kbd "<backtab>") #'backward-button)
 (define-key supertag-view-walk-mode-map (kbd "g") #'supertag-view-walk-render)
 (define-key supertag-view-walk-mode-map (kbd "q") #'quit-window)
 

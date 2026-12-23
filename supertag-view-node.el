@@ -9,9 +9,10 @@
 ;; Commands: supertag-view-node, supertag-view-node-refresh, supertag-view-node-mode; local key
 ;; command: supertag-view-node-quit.
 ;; Dependencies: cl-lib, org, subr-x, supertag-core-store, supertag-node, supertag-tag,
-;; supertag-query, supertag-services-sync, supertag-view-framework, supertag-link,
-;; supertag-mention, supertag-concept, supertag-ai, supertag-semantic. Node cache listener
-;; preparation runs after Sync loads; Evil is optional and only disabled locally when available.
+;; supertag-query, supertag-services-sync, supertag-view-framework, supertag-fields,
+;; supertag-link, supertag-mention, supertag-concept, supertag-ai, supertag-semantic.
+;; Node cache listener preparation runs after Sync loads; Evil is optional and only
+;; disabled locally when available.
 ;;; Code:
 
 (require 'cl-lib)
@@ -24,6 +25,7 @@
 (require 'supertag-services-sync)
 (supertag-node--prepare-cache-listener)
 (require 'supertag-view-framework)
+(require 'supertag-fields)
 (require 'supertag-link)
 (require 'supertag-mention)
 (require 'supertag-concept)
@@ -522,18 +524,35 @@ At least one line is returned and no text is ever dropped."
   (supertag-view-tags))
 
 (defun supertag-view-node--insert-actions (state)
-  "Insert the action row for STATE."
-  (let ((node-id (plist-get state :id)) (tags (plist-get state :tags)))
-    (insert-text-button "[OPEN]" 'face 'widget-button 'follow-link t
-                        'action #'supertag-view-node--action-open
-                        'supertag-node-id node-id)
-    (insert "  ")
-    (insert-text-button "[STREAM]" 'face 'widget-button 'follow-link t
-                        'action #'supertag-view-node--action-stream
-                        'supertag-node-tags tags)
-    (insert "  ")
-    (insert-text-button "[TAG MANAGER]" 'face 'widget-button 'follow-link t
-                        'action #'supertag-view-node--action-tags)
+  "Insert the action row for STATE, wrapping buttons to the pane width."
+  (let* ((node-id (plist-get state :id))
+         (tags (plist-get state :tags))
+         (capacity (max 1 (1- (supertag-view-helper-display-capacity))))
+         (sep "  ")
+         (sep-cost (supertag-view-helper-display-cost sep))
+         (buttons (list (list "[OPEN]" #'supertag-view-node--action-open
+                              'supertag-node-id node-id)
+                        (list "[STREAM]" #'supertag-view-node--action-stream
+                              'supertag-node-tags tags)
+                        (list "[TAG MANAGER]" #'supertag-view-node--action-tags)))
+         (used 0))
+    (dolist (spec buttons)
+      (let* ((label (car spec))
+             (action (cadr spec))
+             (props (cddr spec))
+             (cost (supertag-view-helper-display-cost label)))
+        (cond
+         ((zerop used)
+          (setq used cost))
+         ((<= (+ used sep-cost cost) capacity)
+          (insert sep)
+          (setq used (+ used sep-cost cost)))
+         (t
+          (insert "\n")
+          (setq used cost)))
+        (apply #'insert-text-button label
+               'face 'widget-button 'follow-link t
+               'action action props)))
     (insert "\n\n")))
 
 (defun supertag-view-node--insert-node-link-line (node-id &optional relation)
@@ -553,6 +572,57 @@ At least one line is returned and no text is ever dropped."
       (insert "\n")
       (supertag-view-helper-insert-excerpt relation)
       (add-text-properties start (point) '(line-spacing 0.15)))))
+
+(defun supertag-view-node--action-move-stray-fields (button)
+  "Move stray declared fields of BUTTON's node into its field block."
+  (let ((node-id (button-get button 'supertag-node-id)))
+    (supertag-fields-move-stray-to-block node-id)
+    (if (and (supertag-view-node--buffer)
+             (with-current-buffer (supertag-view-node--buffer)
+               supertag-view--instance))
+        (supertag-view-node--refresh-view)
+      (when (eq major-mode 'supertag-view-node-mode)
+        (supertag-view-node--render-from-state
+         (supertag-view-build-node-state node-id))))))
+
+(defun supertag-view-node--insert-field-warning-section (node-id)
+  "Insert a warning band when NODE-ID has declared fields outside its block."
+  (when-let* ((stray (supertag-fields-stray-for-node node-id)))
+    (let* ((actionable (seq-filter (lambda (item)
+                                     (memq (plist-get item :status) '(move duplicate)))
+                                   stray))
+           (conflicts (seq-filter (lambda (item)
+                                    (eq (plist-get item :status) 'conflict))
+                                  stray))
+           (move-keys (delete-dups (mapcar (lambda (item) (plist-get item :schema-key))
+                                           actionable)))
+           (conflict-keys (delete-dups (mapcar (lambda (item) (plist-get item :schema-key))
+                                               conflicts)))
+           (summary
+            (cond
+             ((and move-keys conflict-keys)
+              (format "  %s (already set: %s)\n"
+                      (string-join move-keys ", ")
+                      (string-join conflict-keys ", ")))
+             (move-keys
+              (format "  %s (outside block)\n"
+                      (string-join move-keys ", ")))
+             (t
+              (format "  already set: %s\n"
+                      (string-join conflict-keys ", "))))))
+      (insert "\n")
+      (supertag-view-helper-insert-section-chip "Field Warning" (length stray)
+                                                'supertag-view-chip2)
+      (insert (propertize summary 'face 'supertag-view-mute))
+      (when actionable
+        (insert "  ")
+        (insert-text-button "[MOVE TO FIELD BLOCK]"
+                            'face 'widget-button
+                            'follow-link t
+                            'action #'supertag-view-node--action-move-stray-fields
+                            'supertag-node-id node-id
+                            'help-echo "Move declared fields into the field block")
+        (insert "\n")))))
 
 (defun supertag-view-node--insert-named-links-section (node-id)
   "Insert configured text-link relations touching NODE-ID."
@@ -772,7 +842,8 @@ Adapt feature-owned renderers locally without changing their interfaces."
     (when node-data
       (supertag-view-node--insert-masthead state)
       (supertag-view-node--insert-panel state)
-      (supertag-view-node--insert-actions state)
+            (supertag-view-node--insert-actions state)
+      (supertag-view-node--insert-field-section #'supertag-view-node--insert-field-warning-section node-id)
       (supertag-view-node--insert-field-section #'supertag-view-reference-insert-sections node-id)
       (supertag-view-node--insert-field-section #'supertag-ai-insert-section node-id)
       (when (supertag-concept-node-p node-data)

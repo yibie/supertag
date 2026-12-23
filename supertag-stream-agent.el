@@ -55,6 +55,8 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'supertag-meta)
+(require 'supertag-schema)
 (require 'supertag-summary)
 (require 'supertag-view-stream)
 
@@ -169,10 +171,9 @@ them, so a date set in a Stream is the same date everywhere.")
 
 (defun supertag-stream-agent--field-values (field ids)
   "Return the distinct values FIELD has on the nodes IDS."
-  (let ((key (intern (concat ":" field)))
-        values)
+  (let (values)
     (dolist (node (supertag-view-api-get-entities :nodes ids))
-      (when-let* ((value (plist-get (plist-get node :properties) key)))
+      (when-let* ((value (supertag-meta-node-value node field)))
         (cl-pushnew (format "%s" value) values :test #'equal)))
     (nreverse values)))
 
@@ -188,12 +189,23 @@ them, so a date set in a Stream is the same date everywhere.")
                           (org-property-get-allowed-values (point) field))))))
       (set-marker marker nil))))
 
+(defun supertag-stream-agent--tag-allowed (agent field id)
+  "Return the values a tag declares for FIELD, or nil.
+The tags are those of node ID, or without ID the one AGENT is for."
+  (plist-get (supertag-schema-declaration
+              (if id
+                  (plist-get (supertag-node-get id) :tags)
+                (pcase (plist-get agent :scope) (`(:tag ,tag) (list tag))))
+              field)
+             :values))
+
 (defun supertag-stream-agent--choices (agent field ids &optional id)
   "Return the values FIELD may take on node ID among IDS.
-Org's declaration where ID lives comes first, then AGENT's, then the values
-the nodes IDS already use."
+Org's declaration where ID lives comes first, then a tag's, then AGENT's,
+then the values the nodes IDS already use."
   (delete-dups
    (append (and id (supertag-stream-agent--org-allowed id field))
+           (copy-sequence (supertag-stream-agent--tag-allowed agent field id))
            (copy-sequence (plist-get (supertag-stream-agent--declared agent field)
                                      :values))
            (supertag-stream-agent--field-values field ids))))
@@ -205,9 +217,9 @@ the nodes IDS already use."
         (values (plist-get spec :values)))
     (cond
      ((not (and (stringp name)
-                (let ((case-fold-search nil))
-                  (string-match-p "\\`[A-Z][A-Z0-9_]*\\'" name))))
-      (format "Field name %S must use capital letters, digits and underscores" name))
+                (equal name (upcase name))
+                (string-match-p "\\`[[:alpha:]][[:alnum:]_-]*\\'" name)))
+      (format "Field name %S must use capital letters, digits, underscores and hyphens" name))
      ((supertag-stream-agent--reserved-field-p name)
       (format "Field %s belongs to Org or Supertag; pick another name" name))
      ((not (memq shape supertag-stream-agent--shapes))
@@ -596,11 +608,14 @@ Return STATE unchanged when no agent matches.  This is
   (let* ((field (plist-get action :field))
          (planning (supertag-stream-agent--planning-p field))
          (existing (unless planning (supertag-stream-agent--field-values field ids)))
-         ;; Follow the field's existing values; a new field gets an Org date.
+         ;; Follow the tag's declaration, then the field's existing values; a
+         ;; new field gets an Org date.
          ;; A bare day is what Org schedules from: it writes <2026-10-27 Tue>.
          (day (if planning
                   (lambda (time) (format-time-string "%Y-%m-%d" time))
-                (lambda (time) (supertag-service-org-date-text existing time)))))
+                (lambda (time)
+                  (supertag-service-org-date-text-for
+                   (plist-get node :id) field existing time)))))
     (pcase (plist-get action :value)
       ('today (funcall day nil))
       ('created (funcall day (or (supertag-view-stream--created-time node)
@@ -756,11 +771,11 @@ Stream 会把这一行往里缩进这么多级。只有用户的话要求显示�
 (:name \"名字\" :shape 形状)，形状是 date、number、text、choice 之一。\
 choice 还要给出可选值：(:name \"TIER\" :shape choice :values (\"核心\" \"亲密\" \"熟识\"))。
 - 这条声明就是这个属性在整个标签下的规则，不管笔记在哪个文件里，都按它来写。
-- 名字用大写字母、数字和下划线，说清是什么（LAST_CONTACT，不要 LC）。\
-已有的属性意思相同就沿用它的名字，但只要动作会写它，也照样要声明。
+- 新名字用大写字母、数字和下划线，说清是什么（LAST_CONTACT，不要 LC）。\
+已有的属性意思相同就沿用它的名字，一字不改（HOW-LONG 不要写成 HOW_LONG），但只要动作会写它，也照样要声明。
 - 不能用 TODO、PRIORITY、TAGS 这些 Org 自己的属性，也不能用 _ALL 结尾的名字。\
 SCHEDULED、DEADLINE 见下面\"计划日期\"。
-- 日期由 Stream 按 Org 的格式写入（[2026-10-24 Sat]），读的时候 data 里已经是 \"YYYY-MM-DD\"。
+- 日期由 Stream 按 Org 的格式写入（如 [2026-10-24 Sat]），读的时候 data 里已经是 \"YYYY-MM-DD\"。
 
 * 计划日期
 - 只有用户的话要求给笔记排日期时（安排在某天、提醒、截止、推迟到某天），动作才写 SCHEDULED 或 DEADLINE。\
@@ -882,16 +897,13 @@ group, draw a Stream of one note, and still draw after each of its keys."
 
 (defun supertag-stream-agent--with-value (nodes id field value)
   "Return NODES with FIELD of node ID set to VALUE, in memory only.
-SCHEDULED and DEADLINE live on the node itself, not among its properties."
+SCHEDULED and DEADLINE live on the node itself, not among its values."
   (mapcar (lambda (node)
             (cond
              ((not (equal (plist-get node :id) id)) node)
              ((supertag-stream-agent--planning-p field)
               (plist-put (copy-sequence node) (intern (concat ":" (downcase field))) value))
-             (t
-              (plist-put (copy-sequence node) :properties
-                         (plist-put (copy-sequence (plist-get node :properties))
-                                    (intern (concat ":" field)) value)))))
+             (t (supertag-meta-node-with-value node field value))))
           nodes))
 
 (defun supertag-stream-agent--ancestor-p (ancestor-id node)

@@ -20,7 +20,7 @@
 ;; Commands: none; Lisp entrypoints: supertag-api-query, supertag-api-node, supertag-api-schema,
 ;; supertag-api-catalog, supertag-api-json.
 ;; Dependencies: cl-lib, subr-x, supertag-core-store, supertag-node, supertag-tag,
-;; supertag-query, supertag-link.
+;; supertag-meta, supertag-query, supertag-link.
 ;;; Code:
 
 (require 'cl-lib)
@@ -28,6 +28,7 @@
 (require 'supertag-core-store)
 (require 'supertag-node)
 (require 'supertag-tag)
+(require 'supertag-meta)
 (require 'supertag-query)
 (require 'supertag-link)
 
@@ -168,7 +169,8 @@ yields (:query :groups ((:key :value) ...))."
 
 The result carries :id, :title, :content, :file, :hash (the sync
 fingerprint of the node's text, to bind agent-written values to), :tags
-as (:id :name) entries, :properties (projected Org property plist), :links
+as (:id :name) entries, :properties (a plist of its Org properties and the
+fields at the top of its text, which :content leaves out), :links
 (named Org links, each :relation-id :label :direction :node :title), and the
 document references :references / :referenced-by as (:id :title) entries."
   (let* ((node (supertag-api--node node-id))
@@ -179,7 +181,7 @@ document references :references / :referenced-by as (:id :title) entries."
           :file (plist-get node :file)
           :hash (plist-get node :hash)
           :tags (mapcar #'supertag-api--tag-summary tag-ids)
-          :properties (copy-tree (plist-get node :properties))
+          :properties (copy-tree (supertag-meta-node-values node))
           :links (supertag-api--node-links node-id)
           :references
           (supertag-api--node-refs

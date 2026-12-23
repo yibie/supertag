@@ -23,7 +23,7 @@
 ;; Commands: supertag-automation-insert-template, supertag-automation-list-templates.
 ;; Public Lisp APIs: rules, events, scheduled tasks and lifecycle.
 ;; Dependencies: cl-lib, subr-x, ht, json, core-store/persistence,
-;;   tag, node, service-org, query.
+;;   tag, node, service-org, meta, query.
 ;;; Code:
 
 (require 'cl-lib)
@@ -35,6 +35,7 @@
 (require 'supertag-tag)        ; For tag operations
 (require 'supertag-node)       ; For node operations
 (require 'supertag-service-org)
+(require 'supertag-meta)
 (require 'supertag-query)
 (require 'ht)
 
@@ -564,7 +565,7 @@ CONTEXT provides execution context"
   (pcase spec
 
     (`(:property ,prop)
-     (let ((props (plist-get node-data :properties)))
+     (let ((props (supertag-meta-node-values node-data)))
        (plist-get props (supertag-query-normalize-property-key prop))))
     (`(:value ,value) value)
     (`(:literal ,value) value)
@@ -636,10 +637,10 @@ BRANCH can specify :equals (single value or list), :in (list),
 
 (defun supertag-automation--property-values (property)
   "Return the texts PROPERTY has on the nodes in the Store."
-  (let ((key (intern (concat ":" (supertag-service-org--property-name property))))
+  (let ((key (supertag-query-normalize-property-key property))
         values)
     (maphash (lambda (_id node)
-               (when-let* ((value (plist-get (plist-get node :properties) key)))
+               (when-let* ((value (plist-get (supertag-meta-node-values node) key)))
                  (push (format "%s" value) values)))
              (supertag-store-get-collection :nodes))
     values))
@@ -648,12 +649,14 @@ BRANCH can specify :equals (single value or list), :in (list),
   "Update NODE-ID's Org property from PARAMS, then refresh its Projection.
 PARAMS carries `:property' and `:value'.  The value `today' writes the
 current date, formatted as the property's dates already are across the
-Store (`supertag-service-org-date-text').  With a non-nil `:if-missing' the
-value is written only when the live Org property is absent, empty or
-whitespace-only; a property that holds any other value is left exactly as it
-is, and the skipped write edits nothing.  The decision is made from the
-authoritative Org source (`supertag-service-org-property-present-p'), not
-from the Store projection."
+Store, or as a tag of the node declares the field
+(`supertag-service-org-date-text-for').  A value the node has or declares
+as a field is written there, see `supertag-service-org-set-property'.  With
+a non-nil `:if-missing' the value is written only when the live value, field
+or property, is absent, empty or whitespace-only; any other value is left
+exactly as it is, and the skipped write edits nothing.  The decision is made
+from the authoritative Org source
+(`supertag-service-org-property-present-p'), not from the Store projection."
   (let ((property (plist-get params :property))
         (value (plist-get params :value))
         (if-missing (plist-get params :if-missing)))
@@ -669,7 +672,8 @@ from the Store projection."
       (supertag-service-org-set-property
        node-id property
        (if (eq value 'today)
-           (supertag-service-org-date-text
+           (supertag-service-org-date-text-for
+            node-id (string-remove-prefix ":" (format "%s" property))
             (supertag-automation--property-values property))
          value)))))
 
@@ -1268,8 +1272,8 @@ OP must be :added or :removed."
     ;; 2) Property-change driven rules: provide precise :path so
     ;; (property-changed ...) can work deterministically.
     (when changed-props
-      (let* ((old-props (plist-get old-node :properties))
-             (new-props (plist-get new-node :properties))
+      (let* ((old-props (supertag-meta-node-values old-node))
+             (new-props (supertag-meta-node-values new-node))
              (representative (car changed-props))
              (representative-event
               (supertag-automation-sync--make-property-event
@@ -1387,10 +1391,12 @@ This is an optimized version of the original rule lookup."
          candidate-rules)))))
 
 (defun supertag-automation-sync--get-changed-properties (old-node new-node)
-  "Get list of changed properties between OLD-NODE and NEW-NODE."
+  "Get list of changed values between OLD-NODE and NEW-NODE.
+A field counts like an Org property; moving a value from one to the other
+changes nothing."
   (let ((changed '())
-        (old-props (or (plist-get old-node :properties) '()))
-        (new-props (or (plist-get new-node :properties) '())))
+        (old-props (supertag-meta-node-values old-node))
+        (new-props (supertag-meta-node-values new-node)))
     ;; Compare properties
     (cl-loop for (key value) on new-props by #'cddr do
              (unless (equal (plist-get old-props key) value)

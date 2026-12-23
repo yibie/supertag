@@ -873,6 +873,36 @@ ID is absent are still deleted."
       (should-not (supertag-find-nodes-by-file file))
       (should-not (gethash file (supertag-sync--get-state-table))))))
 
+(ert-deftest supertag-sync-bulk-deletion-over-caps-asks-in-minibuffer ()
+  "An over-cap deletion asks once; a yes deletes, a no is not asked again."
+  (supertag-document-test-with-vault
+    (let ((supertag-sync-max-delete-ratio 1.0)
+          (supertag-sync-max-delete-count 0)
+          (supertag-sync--declined-deletion nil)
+          (noninteractive nil)
+          (asked 0)
+          (answer nil))
+      (cl-letf (((symbol-function 'active-minibuffer-window) #'ignore)
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (prompt)
+                   (should (string-match-p (regexp-quote
+                                            (file-name-nondirectory file))
+                                           prompt))
+                   (cl-incf asked)
+                   answer)))
+        (delete-file file)
+        (supertag-sync--drop-removed-files (list file))
+        (should (= 1 asked))
+        (should (supertag-node-get "document-node"))
+        (supertag-sync--drop-removed-files (list file))
+        (should (= 1 asked))
+        (setq supertag-sync--declined-deletion nil
+              answer t)
+        (supertag-sync--drop-removed-files (list file))
+        (should (= 2 asked))
+        (should-not (supertag-node-get "document-node"))
+        (should-not (gethash file (supertag-sync--get-state-table)))))))
+
 (ert-deftest supertag-sync-renamed-file-moves-its-nodes ()
   "A file renamed on disk keeps its nodes; only the heading that left goes."
   (supertag-document-test-with-vault

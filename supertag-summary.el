@@ -6,8 +6,8 @@
 ;; supertag-summary-components, supertag-summary-component-revise,
 ;; supertag-summary-component-delete.
 ;; Dependencies: cl-lib, subr-x, seq, json, textui, supertag-vault, supertag-node,
-;; supertag-query, supertag-tag, supertag-services-sync, supertag-service-org,
-;; supertag-ai, supertag-view-framework,
+;; supertag-meta, supertag-query, supertag-tag, supertag-services-sync,
+;; supertag-service-org, supertag-ai, supertag-view-framework,
 ;; supertag-summary-runner; superchat or gptel, optional, to write code.
 ;;
 ;; A summary is the information panel of one tag.  The user says in one
@@ -51,6 +51,7 @@
 (require 'textui-widgets)
 (require 'supertag-vault)
 (require 'supertag-node)
+(require 'supertag-meta)
 (require 'supertag-query)
 (require 'supertag-tag)
 (require 'supertag-services-sync)
@@ -298,14 +299,14 @@ its title, the day it was created.  A day is YYYY-MM-DD or YYYY-MM."
   "Match a property value that is a date and nothing else, Org timestamp or plain.")
 
 (defun supertag-summary--props (node)
-  "Return the properties of NODE as ((NAME . VALUE) ...).
-A value that is a date, such as [2026-10-23 Fri], is given as YYYY-MM-DD;
-any other value is its text."
-  (let ((props (plist-get node :properties))
+  "Return the properties and fields of NODE as ((NAME . VALUE) ...).
+NAME is upper case.  A value that is a date, such as [2026-10-23 Fri], is
+given as YYYY-MM-DD; a link is its description; any other value is its text."
+  (let ((props (supertag-meta-node-values node))
         alist)
     (while props
       (let ((key (car props))
-            (text (format "%s" (cadr props))))
+            (text (supertag-meta-plain-text (format "%s" (cadr props)))))
         (push (cons (if (keywordp key) (substring (symbol-name key) 1) (format "%s" key))
                     (if (string-match supertag-summary--timestamp-regexp text)
                         (match-string 1 text)
@@ -365,8 +366,10 @@ records share is a category the layout may need to group by or write back."
 (defconst supertag-summary-property-guide
   "* 属性
 每条记录的 :props 是 ((\"属性名\" . 值) …)，取一个属性：(cdr (assoc \"名字\" (plist-get entry :props)))。
-- 属性是用户为自己的需要随手建的，没有预先定好的结构。很多记录没有某个属性，没有时是 nil，要为它准备好显示。
-- 值都是字符串。日期类的值已经换成 \"YYYY-MM-DD\"；数字比较前先用 string-to-number。
+- 属性是用户自己写在笔记里的：标题下面的字段，或者属性抽屉里的值，这里不分。\
+名字一律是大写，可能带连字符或中文。很多记录没有某个属性，没有时是 nil，要为它准备好显示；也可能是空字符串，当作没有。
+- 值都是字符串。日期类的值已经换成 \"YYYY-MM-DD\"；数字比较前先用 string-to-number；\
+指向另一条笔记的值就是那条笔记的标题。
 - 下面列出了这批记录已有的属性：名字、几条有、是不是日期、几条记录共用的值。\
 用户的话提到的东西，先在里面找意思相同的名字和值，不要用一个不存在的名字。
 - ID、CREATED、CATEGORY 这类是 Org 和 Supertag 自己用的，不是用户的数据。"

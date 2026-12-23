@@ -2,6 +2,8 @@
 
 > English: [properties.md](properties.md)
 
+> 想在正文里填值、让值可以是链接，用[字段](fields_cn.md)。
+
 属性是 Org 抽屉里的纯文本。抽屉本身不说明一个键只能取固定几个值还是可以随便填，也不说明
 有哪些值。Supertag 在你打字的地方，也就是抽屉里，回答这两个问题。
 

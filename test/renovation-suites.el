@@ -4,7 +4,7 @@
 (defconst supertag-renovation-default
   '("contract" "compat" "identity" "vault" "view-framework" "node-view-extra" "automation-actions" "extractor" "persistence-restore" "multi-instance" "mention-extra" "saved-projection" "property-automation"
     "move" "promote" "stream" "find-node" "add-link" "discovery"
-    "query-links" "query-tag-completion" "legacy-query-compat" "migrate" "storage-format" "property-consumers" "property-hint" "hierarchy-query" "view-walk" "tag-change" "named-link-query" "tag-path" "tag-merge-plan" "tag-manager" "embark" "ai" "summary" "stream-agent" "semantic" "git" "compiler"))
+    "query-links" "query-tag-completion" "legacy-query-compat" "migrate" "storage-format" "property-consumers" "property-hint" "hierarchy-query" "view-walk" "view-query" "meta" "fields" "values" "tag-change" "named-link-query" "tag-path" "tag-merge-plan" "tag-manager" "embark" "ai" "summary" "stream-agent" "semantic" "git" "compiler"))
 (defconst supertag-renovation-suites
   '(("compiler" ("test/compiler-regression-test.el" . "^supertag-compiler-"))
     ("multi-instance" ("test/multi-instance-test.el" . t))
@@ -40,6 +40,10 @@
     ("property-hint" ("test/property-hint-test.el" . t))
     ("hierarchy-query" ("test/hierarchy-query-test.el" . "^supertag-hierarchy-query-"))
     ("view-walk" ("test/view-walk-test.el" . "^supertag-view-walk-"))
+    ("view-query" ("test/view-query-test.el" . "^supertag-view-query-"))
+    ("meta" ("test/meta-test.el" . "^supertag-meta-"))
+    ("values" ("test/values-test.el" . t))
+    ("fields" ("test/fields-test.el" . "^supertag-fields-"))
     ("migrate-fields" ("test/migrate-fields-test.el" . t))
     ("vault" ("test/vault-test.el" . "^supertag-vault-"))
     ("view-framework" ("test/view-framework-test.el" . t)

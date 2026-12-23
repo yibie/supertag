@@ -32,6 +32,8 @@
 (declare-function supertag-query-node-ids "supertag-query" (query-sexp))
 (declare-function supertag-query-block--build-condition "supertag-query" ())
 (declare-function supertag-query-parse-words "supertag-query" (text))
+(autoload 'supertag-view-query-edit-stream "supertag-view-query"
+  "Edit the current Stream's query on the Query page." t)
 
 (defgroup supertag-view-stream nil
   "Chronological title views for tagged nodes."
@@ -167,6 +169,7 @@ the selected node's, which stays visible inside it."
     (define-key map (kbd "e") #'supertag-view-stream-edit)
     (define-key map (kbd "v") #'supertag-view-stream-open-node-view)
     (define-key map (kbd "f") #'supertag-view-stream-find)
+    (define-key map (kbd "F") #'supertag-view-query-edit-stream)
     (define-key map (kbd "u") #'supertag-view-stream-up)
     (define-key map (kbd "m") #'supertag-view-stream-more)
     (define-key map (kbd "g") #'supertag-view-refresh)
@@ -176,7 +179,9 @@ the selected node's, which stays visible inside it."
   "Keymap for `supertag-view-stream-mode'.")
 
 (define-derived-mode supertag-view-stream-mode org-mode "Supertag-Stream"
-  "Major mode for browsing tagged nodes as a title stream."
+  "Major mode for browsing tagged nodes as a title stream.
+f narrows the Stream by one more condition; F opens its query on the
+Query page, to change it as groups of conditions."
   :keymap supertag-view-stream-mode-map
   (setq buffer-read-only t
         truncate-lines nil))

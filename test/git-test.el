@@ -1505,3 +1505,42 @@ Its `fetch' never returns, like a fetch on a dead connection."
           (should (equal "0 1000 99\n" (cdr (supertag-git-test-run-async dir '("push")))))
           (should (equal "0 1000 99" (cdr (supertag-git--run dir "push")))))
       (delete-directory dir t))))
+
+(ert-deftest supertag-git-auth-failure-says-how-to-sign-in ()
+  (let* ((root (make-temp-file "supertag-git-auth" t)) (messages nil)
+         (supertag-git-sync--offline-warned nil)
+         (supertag-git-sync--vault-root nil)
+         (supertag-git-sync--pending-push-count 1))
+    (unwind-protect
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
+                  ((symbol-function 'supertag-git-sync--owned-changes-p) #'ignore))
+          (supertag-git--run root "init" "-q")
+          (supertag-git--run root "remote" "add" "origin" "git@github.com:someone/notes.git")
+          (supertag-git-sync--note-offline
+           "push" root
+           '(128 . "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\n"))
+          (should (string-match-p "git@github.com:someone/notes.git refused this machine's SSH key"
+                                  (car messages)))
+          (should (string-match-p "ssh -T git@github.com" (car messages)))
+          (should (string-match-p "pending commits: 1" (car messages)))
+          (should-not (string-match-p "Automatic retry" (car messages)))
+          ;; Reported once per episode, like any other failure.
+          (let ((count (length messages)))
+            (supertag-git-sync--note-offline "fetch" root '(128 . "Permission denied (publickey)"))
+            (should (= count (length messages))))
+          ;; An HTTPS origin gets the gh sign-in hint.
+          (setq supertag-git-sync--offline-warned nil)
+          (supertag-git--run root "remote" "set-url" "origin" "https://github.com/someone/notes")
+          (supertag-git-sync--note-offline
+           "fetch" root
+           '(128 . "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"))
+          (should (string-match-p "refused this machine's HTTPS login.*gh auth login" (car messages)))
+          ;; A network failure is still reported as offline.
+          (setq supertag-git-sync--offline-warned nil)
+          (supertag-git-sync--note-offline
+           "fetch" root
+           '(128 . "fatal: unable to access 'https://github.com/someone/notes/': Could not resolve host: github.com\n"))
+          (should (string-match-p "Automatic retry remains enabled" (car messages)))
+          (should-not (string-match-p "refused" (car messages))))
+      (delete-directory root t))))

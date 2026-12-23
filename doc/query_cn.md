@@ -6,7 +6,7 @@
 
 - **Babel 代码块** `supertag-query-block`：手动执行，结果落进 Org 表格；
 - **动态块** `supertag-query`：可刷新，运行 Org 刷新命令时重算（不会随数据变化自动更新）；
-- `M-x supertag-query-build` 引导拼查询，`M-x supertag-query-describe-syntax` 看速查。
+- `M-x supertag-view-query` 在页面上拼查询，`M-x supertag-query-describe-syntax` 看速查。
 
 Lisp 入口：
 
@@ -81,7 +81,7 @@ Lisp 入口：
 | 条件 | 说明 |
 |---|---|
 | `(tag NAME)` | 带某标签的节点 |
-| `(property KEY VALUE)` | Org 属性；键不区分大小写，值精确匹配。`field` 是旧的输入别名，新查询请用 `property` |
+| `(property KEY VALUE)` | [字段](fields_cn.md)或 Org 属性；键不区分大小写，值精确匹配，链接也可以只写它的文字。`field` 是旧的输入别名，新查询请用 `property` |
 | `(under NODE)` | 在 `NODE` 之下的所有节点，不含它自己 |
 | `(children NODE)` | 直接位于 `NODE` 之下的节点 |
 | `(siblings NODE)` | 与 `NODE` 同一个父节点的节点，不含它自己 |
@@ -165,10 +165,47 @@ Org 文本里的命名链接形如 `[[supports:target][说明]]`：`supports` �
 普通列表查询用 `supertag-query-node-ids`；带聚合修饰符的查询用
 `supertag-query-evaluate`（Babel 块和动态块会自动选）。
 
-## 引导与速查
+## 查询页
+
+`M-x supertag-view-query` 打开一个页面，用若干组条件拼出查询。一组里的条件要全部满足，
+组与组之间是"或者"。比如"带 bonsai 标签且最近 30 天建的，或者等着跟进的"，就是两组：
 
 ```text
-M-x supertag-query-build
+GROUP / 01   + TAG      #bonsai
+             + CREATED  last 30 days
+   OR
+GROUP / 02   + TODO     FOLLOWUP
+```
+
+对应的查询是 `(or (and (tag "bonsai") (recent-days 30)) (todo "FOLLOWUP"))`。
+
+页面会数出整个查询和每一组各找到多少条笔记，列出前几条，并在底部显示查询原文。每改一处都会重新数。
+
+| 按键 | 作用 |
+|------|------|
+| `a` 或 `[ + CONDITION ]` | 给光标所在的组加条件；按一个键选条件种类，`!` 表示取反后再加 |
+| `+` 或 `[ + GROUP ]` | 加一组 |
+| `!` 或 `[ NOT ]` | 把光标处的条件取反 |
+| `d` 或 `[ × ]` | 删掉光标处的条件；在组标题上则删掉整组 |
+| `e`，或在条件上按 RET | 按文本修改这一条 |
+| `E` 或 `[ EDIT AS TEXT ]` | 按文本修改整个查询 |
+| `s` 或 `[ OPEN STREAM ]` | 在 Stream 里看全部结果 |
+| `i` 或 `[ INSERT BLOCK ]` | 在打开页面的位置插入查询块 |
+| `w` 或 `[ COPY ]` | 复制查询 |
+| `g` | 重新数 |
+| `q` | 退出 |
+
+任何查询都能在页面上打开。页面只拆开最外层的 `or` 和其中的 `and`；其余写法，比如组里的
+`or`、带端点查询的 `link`，都保持为一条条件，按文本修改。
+
+在 Stream 里按 `F`，会把这个 Stream 的查询拿到页面上改。Stream 的标签作为页面的范围保留，
+OPEN STREAM 会用改好的 Stream 替换原来那个。
+
+`M-x supertag-query-build` 仍然可以在 minibuffer 里一步步提问拼查询。
+
+## 速查
+
+```text
 M-x supertag-query-describe-syntax
 ```
 

@@ -955,7 +955,7 @@ When EXPLICIT-NODE-ID is non-nil, it is enforced as the node ID."
         (let ((node-id
                (supertag-node-identity-ensure-at-point explicit-node-id)))
           (dolist (property (nreverse properties))
-            (org-entry-put nil (car property) (cdr property)))
+            (supertag-service-org--put-value (car property) (cdr property) tags))
           (supertag-node-sync-at-point)
           (when tags
             (supertag-capture-add-tags-to-nodes

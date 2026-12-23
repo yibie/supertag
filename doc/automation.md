@@ -67,7 +67,7 @@ Combine conditions with `and`, `or`, `not`. The full operator set is in
 
 | Action | Parameters | Notes |
 |---|---|---|
-| `:update-property` | `:property` `:value`, optional `:if-missing` | write the Org property and refresh the projection; with `:if-missing` write only when the property is missing |
+| `:update-property` | `:property` `:value`, optional `:if-missing` | write the value, as a [field](fields.md) when the note has it or a tag declares it, else as an Org property; with `:if-missing` write only when the property is missing |
 | `:update-todo-state` | `:state` | set the TODO keyword |
 | `:add-tag` | `:tag` | add a tag, creating the tag first if needed |
 | `:remove-tag` | `:tag` | remove a tag; unresolved tags are skipped and logged |
@@ -81,7 +81,8 @@ leaves it alone unless the key is absent or holds an empty or whitespace-only va
 how a rule expresses a default rather than a forced state. Without the flag the value is
 always written, which is what a rule that forces a value wants. The value `today` (a
 symbol, not the string `"today"`) writes the current date, as `[YYYY-MM-DD Day]` unless
-the property's existing values across the Store are all plain `YYYY-MM-DD` dates. A skipped write changes
+a tag declares the field as a date, whose form it then takes, or the existing values across
+the Store are all active timestamps or all plain `YYYY-MM-DD` dates. A skipped write changes
 nothing (no buffer edit, no save, no projection refresh) and is reported when
 `supertag-automation-verbose` is on.
 

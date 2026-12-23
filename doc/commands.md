@@ -11,6 +11,8 @@ Every entry below can be invoked directly via `M-x` (`org-capture` is built into
 | Capture & Organize | `org-capture` | Native Org capture; auto-adds `:ID:` when `:supertag t` is enabled ([Setup](setup.md)) |
 | Capture & Organize | `supertag-menu` | Task-grouped menu for discovering commands |
 | Capture & Organize | `supertag-add-tag` / `supertag-remove-tag-from-node` | Add or remove `#tag` on a heading |
+| Capture & Organize | `supertag-schema-edit` / `supertag-fields-fill` | Declare the fields of a tag / fill in the ones this note lacks ([Fields](fields.md)) |
+| Maintenance & Repair | `supertag-fields-migrate-preview` / `supertag-fields-migrate-apply` | Preview and move schema-declared drawer properties into field blocks ([Fields](fields.md)) |
 | Capture & Organize | `supertag-promote` | Promote selection or heading into a node via template and leave a link |
 | Capture & Organize | `supertag-move-node` / `supertag-move-node-and-link` | Move a node to another file (`-and-link` leaves a link in place) |
 | Capture & Organize | `supertag-add-link` / `supertag-find-node` | Insert a node link / jump to a node by title |

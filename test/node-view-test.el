@@ -579,3 +579,57 @@ The mocked display units reproduce the wider glyphs of a GUI font."
       (supertag-view-node--insert-footer "abcdef0123")
       (should (string-match-p "[^\n]\n\n[+] \\. [+] \\. [+] \\.\n" (buffer-string)))
       (should-not (string-match-p "\n\n\n" (buffer-string))))))
+
+(ert-deftest supertag-node-view-field-warning-moves-stray-and-respects-widths ()
+  "Node View warns on declared stray fields, moves them via button, and fits widths."
+  (supertag-document-test-with-vault
+    (clrhash supertag-schema--cache)
+    (supertag-tag-create '(:id "Task" :name "Task"))
+    (let* ((dir (supertag-schema--directory))
+           (schema-file (expand-file-name "Task.eld" dir))
+           (org-file (expand-file-name "stray-nv.org" tmp))
+           (buffer (get-buffer-create supertag-view-node--buffer-name)))
+      (make-directory dir t)
+      (with-temp-file schema-file
+        (prin1 '(:format 1 :tag "Task"
+                 :fields ((:key "when" :type date)
+                          (:key "how-long" :type text)))
+               (current-buffer)))
+      (with-temp-file org-file
+        (insert
+         "* 招一个司机 #Task\n"
+         ":PROPERTIES:\n"
+         ":ID: nv-stray-1\n"
+         ":END:\n"
+         "先写了一段正文。\n"
+         "- when :: <2026-12-17 Thu>\n"
+         "- how-long :: 30min\n"
+         "- extra :: ignored\n"))
+      (supertag-sync--async-processor org-file)
+      (unwind-protect
+          (with-current-buffer buffer
+            (supertag-view-node-mode)
+            ;; Verify width bounds at 120, 80, 60 and narrow 26 columns (design.md §8).
+            (dolist (w '(120 80 60 26))
+              (setq-local supertag-view-helper-width-override w)
+              (supertag-view-node--render-from-state
+               (supertag-view-build-node-state "nv-stray-1"))
+              (should (string-match-p "FIELD WARNING / 02" (buffer-string)))
+              (should (string-match-p "\\[TAG MANAGER\\]" (buffer-string)))
+              (should (string-match-p "\\[MOVE TO FIELD BLOCK\\]" (buffer-string)))
+              (should-not (string-match-p "extra" (buffer-string)))
+              (dolist (line (split-string (buffer-string) "\n"))
+                (should (<= (string-width line) w))))
+            ;; Press the [MOVE TO FIELD BLOCK] button and confirm warning clears.
+            (goto-char (point-min))
+            (search-forward "[MOVE TO FIELD BLOCK]")
+            (let ((btn (button-at (match-beginning 0))))
+              (should btn)
+              (button-activate btn))
+            (should-not (string-match-p "FIELD WARNING" (buffer-string)))
+            (let ((node (supertag-node-get "nv-stray-1")))
+              (should (equal "<2026-12-17 Thu>"
+                             (cdr (assoc "when" (plist-get node :meta)))))
+              (should (equal "30min"
+                             (cdr (assoc "how-long" (plist-get node :meta)))))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))

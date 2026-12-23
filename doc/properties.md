@@ -2,6 +2,8 @@
 
 > 中文: [properties_cn.md](properties_cn.md)
 
+> To fill values in the text itself, links included, use [fields](fields.md).
+
 A property is plain text in an Org drawer. Nothing in the drawer says whether a key takes
 one of a few values or anything at all, or which values those are. Supertag answers both
 where you type, in the drawer itself.

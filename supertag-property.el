@@ -3,7 +3,7 @@
 ;; Commands: supertag-property-mode, global-supertag-property-mode.
 ;; Lisp entrypoints: supertag-property-usage, supertag-property-names,
 ;; supertag-property-key-info.
-;; Dependencies: cl-lib, org, subr-x, supertag-core-store; optional Corfu
+;; Dependencies: cl-lib, org, subr-x, supertag-core-store, supertag-meta; optional Corfu
 ;; shows the candidates, and without it only the echo-area hint is active.
 
 ;;; Commentary:
@@ -27,6 +27,7 @@
 (require 'org)
 (require 'subr-x)
 (require 'supertag-core-store)
+(require 'supertag-meta)
 
 (defvar corfu-mode)
 
@@ -120,13 +121,13 @@ and blank values are not counted."
     (list :keys keys :values values :tag-keys tag-keys)))
 
 (defun supertag-property-names ()
-  "Return every property name the nodes of the vault use, sorted.
+  "Return every property and field name the nodes of the vault use, sorted.
 Unlike `supertag-property-usage' this keeps the names as the Store spells
 them and includes the keys programs maintain."
   (let (names)
     (when-let* ((nodes (supertag-property--nodes)))
       (maphash (lambda (_id node)
-                 (cl-loop for (key _value) on (plist-get node :properties) by #'cddr
+                 (cl-loop for (key _value) on (supertag-meta-node-values node) by #'cddr
                           do (push (string-remove-prefix ":" (format "%s" key)) names)))
                nodes))
     (sort (delete-dups names) #'string<)))

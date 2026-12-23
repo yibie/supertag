@@ -7,7 +7,7 @@ parser and executor:
 
 - **Babel code block** `supertag-query-block`: run manually, results land in an Org table;
 - **Dynamic block** `supertag-query`: refreshed by Org's own refresh commands;
-- `M-x supertag-query-build` assembles a query interactively, and
+- `M-x supertag-view-query` builds a query on a page, and
   `M-x supertag-query-describe-syntax` shows a quick reference.
 
 Lisp entry points:
@@ -90,7 +90,7 @@ are not projected yet and cannot be found.
 | Condition | Meaning |
 |---|---|
 | `(tag NAME)` | nodes carrying a tag |
-| `(property KEY VALUE)` | Org property; keys are case-insensitive, values match exactly. `field` is an older input alias; new queries should use `property` |
+| `(property KEY VALUE)` | [field](fields.md) or Org property; keys are case-insensitive, values match exactly, a link also by its text. `field` is an older input alias; new queries should use `property` |
 | `(under NODE)` | nodes anywhere below `NODE` in the outline, the node itself excluded |
 | `(children NODE)` | nodes directly under `NODE` |
 | `(siblings NODE)` | nodes that share `NODE`'s parent, `NODE` excluded |
@@ -185,10 +185,53 @@ give way.
 Plain node-list queries use `supertag-query-node-ids`; queries with aggregate modifiers use
 `supertag-query-evaluate` (Babel and dynamic blocks pick for you).
 
-## Builder and quick reference
+## The Query page
+
+`M-x supertag-view-query` opens a page that builds a query from groups of
+conditions. A group needs all of its conditions; groups are alternatives.
+So "tagged bonsai and made in the last 30 days, or waiting for a follow-up"
+is two groups:
 
 ```text
-M-x supertag-query-build
+GROUP / 01   + TAG      #bonsai
+             + CREATED  last 30 days
+   OR
+GROUP / 02   + TODO     FOLLOWUP
+```
+
+which is the query `(or (and (tag "bonsai") (recent-days 30)) (todo "FOLLOWUP"))`.
+
+The page counts the notes the whole query and each group find, lists the
+first of them, and shows the query as text at the bottom. It counts again
+after every edit.
+
+| Key | Action |
+|-----|--------|
+| `a` or `[ + CONDITION ]` | add a condition to the group at point; one key picks its kind, `!` adds it turned around |
+| `+` or `[ + GROUP ]` | add a group |
+| `!` or `[ NOT ]` | turn the condition at point around |
+| `d` or `[ × ]` | remove the condition at point; on a group header, the group |
+| `e`, or RET on a condition | edit that condition as text |
+| `E` or `[ EDIT AS TEXT ]` | edit the whole query as text |
+| `s` or `[ OPEN STREAM ]` | show every note found in a Stream |
+| `i` or `[ INSERT BLOCK ]` | insert a query block where the page was opened |
+| `w` or `[ COPY ]` | copy the query |
+| `g` | count again |
+| `q` | quit |
+
+Any query opens on the page. Only the top-level `or` and the `and` inside it
+are taken apart; anything else, such as an `or` inside a group or a `link` with
+its endpoint query, stays one condition and is edited as text.
+
+In a Stream, `F` opens the Stream's query on the page. The Stream's tag stays
+as the page's scope, and OPEN STREAM replaces that Stream with the edited one.
+
+`M-x supertag-query-build` still assembles a query in the minibuffer, one
+prompt after another.
+
+## Quick reference
+
+```text
 M-x supertag-query-describe-syntax
 ```
 

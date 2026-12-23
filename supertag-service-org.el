@@ -8,12 +8,16 @@
 ;; Promote-only candidate/target/guard stages are owned by supertag-concept.
 ;; Commands: none; Lisp entrypoints include supertag-node-location-find,
 ;; supertag-service-org-create-node, supertag-service-org-move-nodes,
-;; supertag-service-org-set-property, supertag-service-org-save-and-project-current-node,
+;; supertag-service-org-set-property, supertag-service-org-set-meta,
+;; supertag-service-org-value-at-point, supertag-service-org-date-text-for,
+;; supertag-service-org-set-metas,
+;; supertag-service-org-save-and-project-current-node,
 ;; supertag-service-org-save-and-record-tags-at-point,
 ;; supertag-service-org-retry-node-projection and supertag-template-read.
 ;; Dependencies: cl-lib, org, org-id, org-element, subr-x, supertag-core-store,
+;; supertag-meta (the field block),
 ;; supertag-vault (pure path selection); shared creation presets are defined here;
-;; supertag-node and supertag-services-sync (ordinary providers, lazy).
+;; supertag-node, supertag-services-sync and supertag-schema (ordinary providers, lazy).
 
 (require 'cl-lib)
 (require 'org)
@@ -22,6 +26,9 @@
 (require 'subr-x)
 (require 'supertag-core-store)
 (require 'supertag-vault)
+(require 'supertag-meta)
+
+(declare-function supertag-schema-declaration "supertag-schema" (tags key))
 
 ;;; Shared node creation presets
 
@@ -1106,13 +1113,39 @@ than rebuilding its whole projection."
 (defun supertag-service-org-date-text (values &optional time)
   "Return TIME, default now, as a date written the way VALUES write theirs.
 VALUES are a property's existing texts.  The date is an Org timestamp
-`[YYYY-MM-DD Day]' when VALUES is empty or any of them is one, and a plain
-`YYYY-MM-DD' only when every value is plain."
-  (format-time-string
-   (if (or (null values)
-           (cl-some (lambda (value) (string-prefix-p "[" value)) values))
-       "[%Y-%m-%d %a]" "%Y-%m-%d")
-   time))
+`[YYYY-MM-DD Day]' when VALUES is empty or any of them is one, an active
+`<YYYY-MM-DD Day>' when they use that instead, and a plain `YYYY-MM-DD' only
+when every value is plain."
+  (cl-flet ((written-p (bracket)
+              (cl-some (lambda (value)
+                         (and (string-prefix-p bracket value)
+                              (not (string-prefix-p "[[" value))))
+                       values)))
+    (format-time-string
+     (cond ((or (null values) (written-p "[")) "[%Y-%m-%d %a]")
+           ((written-p "<") "<%Y-%m-%d %a>")
+           (t "%Y-%m-%d"))
+     time)))
+
+(defun supertag-service-org--declaration (tags name)
+  "Return how one of TAGS declares the field NAME, or nil.
+A key a program reads from the drawer is never a field."
+  (unless (or (null tags) (supertag-meta-drawer-key-p name))
+    ;; lazy-require: cycle guard; schemas sit above this file, on tag and sync.
+    (require 'supertag-schema)
+    (supertag-schema-declaration tags name)))
+
+(defun supertag-service-org-date-text-for (node-id name values &optional time)
+  "Return TIME, default now, as the date NODE-ID's value NAME is written as.
+A date field its tags declare follows the declaration; anything else follows
+VALUES, the texts already in use, see `supertag-service-org-date-text'."
+  (let ((field (supertag-service-org--declaration
+                (plist-get (supertag-node-get node-id) :tags) name)))
+    (if (memq (plist-get field :type) '(date datetime))
+        (format-time-string (if (plist-get field :inactive)
+                                "[%Y-%m-%d %a]" "<%Y-%m-%d %a>")
+                            time)
+      (supertag-service-org-date-text values time))))
 
 (defun supertag-service-org--property-value (value)
   "Return VALUE's deterministic Org text, or nil for deletion."
@@ -1157,28 +1190,105 @@ VALUES are a property's existing texts.  The date is an Org timestamp
            (and (null (org-element-property :range-type timestamp))
                 (equal value (org-element-property :raw-value timestamp)))))))
 
+(defun supertag-service-org--value-name (node property)
+  "Return PROPERTY as the validated upper-case name of a value of NODE.
+A name Org cannot hold in a drawer, such as one with a space, is accepted
+only where NODE has or declares a field of that name."
+  (let ((text (if (keywordp property) (substring (symbol-name property) 1) property)))
+    (if (and (supertag-meta-key-p text)
+             (not (org--valid-property-p text))
+             (or (cl-assoc text (plist-get node :meta)
+                           :test #'supertag-meta-key-equal-p)
+                 (supertag-service-org--declaration (plist-get node :tags) text)))
+        (upcase text)
+      (supertag-service-org--property-name property))))
+
+(defun supertag-service-org--field-at-point (name)
+  "Return the field (KEY . VALUE) NAME of the heading at point, or nil."
+  (unless (or (supertag-meta-drawer-key-p name) (org-before-first-heading-p))
+    (cl-assoc name (supertag-meta-at-point) :test #'supertag-meta-key-equal-p)))
+
+(defun supertag-service-org-value-at-point (name)
+  "Return the value NAME of the heading or file node at point, or nil.
+It is a field or a drawer property, chosen as `supertag-meta-node-values'
+does for a projected node, but read from the text."
+  (let ((field (supertag-service-org--field-at-point name))
+        (live (and (org--valid-property-p name) (org-entry-get nil name nil))))
+    (supertag-meta-node-value
+     (list :properties (and live (list (supertag-meta-key-symbol name) live))
+           :meta (and field (list field)))
+     name)))
+
 (defun supertag-service-org-property-present-p (node-id property)
-  "Return non-nil when NODE-ID's live Org PROPERTY holds a non-empty value.
+  "Return non-nil when NODE-ID's live value PROPERTY is not empty.
 PROPERTY accepts the keyword form or an Org property-name string used by
-`supertag-service-org-set-property' and is normalized the same way.  The
-value is read from the authoritative Org source, never from the Store
-projection.  An absent key, an empty value and a whitespace-only value all
-read as missing.  A node with no readable Org source also reads as missing,
-so the caller's write path reports the real error."
-  (let ((name (supertag-service-org--property-name property))
-        (node (supertag-node-get node-id)))
+`supertag-service-org-set-property' and is normalized the same way.  A field
+counts like a drawer property.  The value is read from the authoritative Org
+source, never from the Store projection.  An absent key, an empty value and
+a whitespace-only value all read as missing.  A node with no readable Org
+source also reads as missing, so the caller's write path reports the real
+error."
+  (let* ((node (supertag-node-get node-id))
+         (name (supertag-service-org--value-name node property)))
     (and node
          (let ((file (plist-get node :file)))
            (and (stringp file) (file-exists-p file)))
          (supertag-service-org--with-node-buffer
           node-id
           (lambda ()
-            (let ((live (org-entry-get nil name nil)))
+            (let ((live (supertag-service-org-value-at-point name)))
               (and (stringp live)
                    (not (string-empty-p (string-trim live))))))))))
 
+(defun supertag-service-org--put-property (name text)
+  "Set the drawer property NAME at point to TEXT; nil deletes it.
+An unchanged value is left alone."
+  (let ((live (org-entry-get nil name nil)))
+    (unless (supertag-service-org--property-value-equal-p name live text)
+      (if text
+          (progn
+            ;; `org-schedule' preserves an existing repeater or warning
+            ;; when given another absolute date.  Here TEXT is
+            ;; replacement semantics, so clear first.  Relative
+            ;; "earlier"/"later" operations retain native behavior.
+            (when (and live
+                       (member name '("SCHEDULED" "DEADLINE"))
+                       (or (string-match-p
+                            "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'"
+                            text)
+                           (supertag-service-org--absolute-planning-timestamp-p
+                            text)))
+              (org-entry-put nil name ""))
+            (org-entry-put nil name text))
+        (if (member name supertag-service-org--writable-special-properties)
+            (org-entry-put nil name "")
+          (org-entry-delete nil name))))))
+
+(defun supertag-service-org--put-value (name text tags)
+  "Set the value NAME of the heading or file node at point to TEXT.
+It is written as a field when the heading has that field already or one of
+TAGS declares it, and as a drawer property otherwise; nil deletes it.  A
+value is kept in one place, so writing the field removes a drawer property
+of the same name."
+  (let* ((field (supertag-service-org--field-at-point name))
+         (declared (and (not (org-before-first-heading-p))
+                        (supertag-service-org--declaration tags name)))
+         (key (or (car field) (plist-get declared :key))))
+    (cond
+     ((null key) (supertag-service-org--put-property name text))
+     ((equal text (supertag-service-org-value-at-point name)))
+     (t
+      (when (or text field)
+        (supertag-meta-set-at-point key text))
+      (when (org--valid-property-p name)
+        (org-entry-delete nil name))))))
+
 (defun supertag-service-org-set-property (node-id property value)
   "Set PROPERTY to scalar VALUE in NODE-ID's authoritative Org heading.
+
+This is the one way rules, Stream agents and models write a value.  It goes
+to the field of that name when the heading has one or its tags declare one,
+and to the property drawer otherwise.
 
 PROPERTY accepts the existing keyword form or an Org property-name string and
 is normalized to uppercase.  Strings, numbers, t and symbols have deterministic
@@ -1188,9 +1298,9 @@ rejected before editing.  Writable special properties use Org's native
 handling.  Save succeeds before Projection, and Projection failure uses the
 existing structured retry error.  Return the normalized text value, or nil for
 deletion."
-  (let* ((name (supertag-service-org--property-name property))
-         (text (supertag-service-org--property-value value))
-         (node (supertag-node-get node-id)))
+  (let* ((node (supertag-node-get node-id))
+         (name (supertag-service-org--value-name node property))
+         (text (supertag-service-org--property-value value)))
     (unless node
       (user-error "Node not found: %s" node-id))
     ;; A file node's properties live in the drawer at the top of its file,
@@ -1204,31 +1314,50 @@ deletion."
      node-id
      (lambda ()
        (barf-if-buffer-read-only)
-       (let ((live (org-entry-get nil name nil)))
-         (unless (supertag-service-org--property-value-equal-p name live text)
-           (if text
-               (progn
-                 ;; `org-schedule' preserves an existing repeater or warning
-                 ;; when given another absolute date.  Here VALUE is
-                 ;; replacement semantics, so clear first.  Relative
-                 ;; "earlier"/"later" operations retain native behavior.
-                 (when (and live
-                            (member name '("SCHEDULED" "DEADLINE"))
-                            (or (string-match-p
-                                 "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'"
-                                 text)
-                                (supertag-service-org--absolute-planning-timestamp-p
-                                 text))
-                            (not (supertag-service-org--property-value-equal-p
-                                  name live text)))
-                   (org-entry-put nil name ""))
-                 (org-entry-put nil name text))
-             (if (member name supertag-service-org--writable-special-properties)
-                 (org-entry-put nil name "")
-               (org-entry-delete nil name)))))))
+       (supertag-service-org--put-value name text (plist-get node :tags))))
     text))
 
 
+(defun supertag-service-org--meta-text (value)
+  "Return field VALUE as the text to write, or nil for deletion."
+  (cond ((null value) nil)
+        ((stringp value) value)
+        ((or (numberp value) (symbolp value)) (format "%s" value))
+        (t (user-error "A field value is one line of text: %S" value))))
+
+(defun supertag-service-org-set-metas (node-id fields)
+  "Set FIELDS, an alist ((KEY . VALUE) ...), in NODE-ID's Org heading.
+
+Fields are the description list at the top of the heading's text; see
+`supertag-meta.el'.  A VALUE is one line of text, possibly empty, and nil
+deletes the field.  A number or symbol is written as its text.  All of them
+are one edit: the file is saved once, before Projection, as
+`supertag-service-org-set-property' does.  Return the written alist."
+  (let ((written (mapcar (lambda (field)
+                           (cons (car field)
+                                 (supertag-service-org--meta-text (cdr field))))
+                         fields))
+        (node (supertag-node-get node-id)))
+    (unless node
+      (user-error "Node not found: %s" node-id))
+    (when (zerop (or (plist-get node :level) 1))
+      (user-error "Fields belong to a heading; a file node has none yet"))
+    ;; Before the first edit, so one bad value leaves the note as it was.
+    (dolist (field written) (supertag-meta-check-value (cdr field)))
+    (supertag-service-org--update-buffer-and-resync
+     node-id
+     (lambda ()
+       (barf-if-buffer-read-only)
+       (pcase-dolist (`(,key . ,text) written)
+         (unless (equal (supertag-meta-get-at-point key) text)
+           (supertag-meta-set-at-point key text)))))
+    written))
+
+(defun supertag-service-org-set-meta (node-id key value)
+  "Set field KEY to VALUE in NODE-ID's authoritative Org heading.
+See `supertag-service-org-set-metas'.  Return the written text, or nil for
+deletion."
+  (cdar (supertag-service-org-set-metas node-id (list (cons key value)))))
 
 (defun supertag-service-org-create-node-at-point ()
   "Persist the heading at point, project it as a node, and return its ID.
@@ -1264,19 +1393,29 @@ until `save-buffer' succeeds."
     (list :properties properties :body body
           :create-file (and (plist-get content :create-file) t))))
 
+(defun supertag-service-org--put-missing-values (properties tags)
+  "Write those of PROPERTIES, an alist, the heading at point does not have.
+Each goes where `supertag-service-org--put-value' puts it for TAGS."
+  (dolist (property properties)
+    (let ((name (upcase (car property))))
+      (unless (supertag-service-org-value-at-point name)
+        (supertag-service-org--put-value name (cdr property) tags)))))
+
 (defun supertag-service-org--insert-create-content
-    (headline node-id content &optional tagged)
+    (headline node-id content &optional tags)
   "Insert HEADLINE with NODE-ID and validated CONTENT at point.
-When TAGGED is non-nil, HEADLINE carries Tags and the node also receives its
-creation time.  Return a marker at the new root heading."
+TAGS are the names of the Tags HEADLINE carries.  With any, the node also
+receives its creation time, and a property they declare as a field is
+written as one, above the body.  Return a marker at the new root heading."
   (let ((heading-marker (copy-marker (point))))
     (insert headline)
     (goto-char heading-marker)
     (supertag-node-identity-ensure-at-point node-id)
     (dolist (entry (plist-get content :properties))
-      (org-entry-put nil (upcase (car entry)) (cdr entry)))
+      (unless (supertag-service-org--declaration tags (car entry))
+        (org-entry-put nil (upcase (car entry)) (cdr entry))))
     ;; After the template's own properties, so a template CREATED is kept.
-    (when tagged
+    (when tags
       (supertag-node-created-ensure-at-point))
     (let ((body (plist-get content :body)))
       (unless (string-empty-p body)
@@ -1284,14 +1423,19 @@ creation time.  Return a marker at the new root heading."
         (unless (bolp) (insert "\n"))
         (insert body)
         (unless (bolp) (insert "\n"))))
+    ;; After the body, which may open with fields of its own.
+    (dolist (entry (plist-get content :properties))
+      (when (supertag-service-org--declaration tags (car entry))
+        (goto-char heading-marker)
+        (supertag-service-org--put-value (upcase (car entry)) (cdr entry) tags)))
     heading-marker))
 
-(defun supertag-service-org--preflight-create (headline content)
-  "Validate that HEADLINE and CONTENT form one safe new Org node."
+(defun supertag-service-org--preflight-create (headline content &optional tags)
+  "Validate that HEADLINE, CONTENT and TAGS form one safe new Org node."
   (with-temp-buffer
     (delay-mode-hooks (org-mode))
     (let ((marker (supertag-service-org--insert-create-content
-                   headline "supertag-preflight-id" content)))
+                   headline "supertag-preflight-id" content tags)))
       (unwind-protect
           (progn
             (goto-char marker)
@@ -1346,7 +1490,7 @@ new node ID."
       (user-error "Automation create target does not exist: %s" target-file))
     (when (and (file-exists-p target-file) (not (file-writable-p target-file)))
       (user-error "Automation create target is not writable: %s" target-file))
-    (supertag-service-org--preflight-create headline normalized-content)
+    (supertag-service-org--preflight-create headline normalized-content tags)
   (let ((buffer (find-file-noselect target-file)))
     (with-current-buffer buffer
       (save-excursion

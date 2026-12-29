@@ -208,6 +208,18 @@ Files without the selected persistent identity remain ordinary Org files."
   (unless supertag-view-stream-arrange-function
     (setq supertag-view-stream-arrange-function #'supertag-stream-agent-arrange)))
 
+;; --- Superchat ---
+;; Supertag's read functions as tools of Superchat, for a person who has it.
+;; Nothing loads until Superchat's plugin module does, or until the person
+;; turns the tools on.
+(autoload 'supertag-superchat-enable "supertag-superchat"
+  "Offer Supertag's read tools to Superchat.")
+(autoload 'supertag-superchat-ask "supertag-superchat"
+  "Ask Superchat about the node at point, in a chat of its own." t)
+(with-eval-after-load 'superchat-plugin
+  ;; lazy-require: the plugin is defined only for a person who has Superchat
+  (require 'supertag-superchat))
+
 ;; --- Initialization ---
 (defun supertag-init ()
  "Initialize the Supertag system.

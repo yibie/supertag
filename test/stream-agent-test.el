@@ -718,7 +718,7 @@ two contact files; work.org declares TIER_ALL itself."
 (ert-deftest supertag-stream-agent-refuses-the-keys-of-the-day ()
   "The day keys are the Stream's; letters such as d stay free for agents."
   (let ((reserved (supertag-stream-agent--reserved-keys)))
-    (dolist (key '("." "," "[" "]" "n" "q" "R" "C"))
+    (dolist (key '("." "," "[" "]" "?" "n" "q" "R" "C"))
       (should (member key reserved)))
     (dolist (key '("d" "s" "t" "1"))
       (should-not (member key reserved)))))

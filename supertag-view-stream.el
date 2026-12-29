@@ -35,6 +35,7 @@
 (require 'supertag-view-node)
 
 ;; Tag rows print a Tag's name, never its opaque stable ID.
+(declare-function supertag-superchat-ask "supertag-superchat" (node-id question))
 (declare-function supertag-tag--name "supertag-tag" (tag-id))
 (declare-function supertag-query-node-ids "supertag-query" (query-sexp))
 (declare-function supertag-query-block--build-condition "supertag-query" ())
@@ -184,6 +185,7 @@ the selected node's, which stays visible inside it."
     (define-key map (kbd ".") #'supertag-view-stream-today)
     (define-key map (kbd "[") #'supertag-view-stream-day-previous)
     (define-key map (kbd "]") #'supertag-view-stream-day-next)
+    (define-key map (kbd "?") #'supertag-superchat-ask)
     (define-key map (kbd "g") #'supertag-view-refresh)
     (define-key map (kbd "A") #'supertag-view-toggle-archived)
     (define-key map (kbd "q") #'supertag-view-stream-quit)
@@ -214,10 +216,7 @@ Query page, to change it as groups of conditions."
 
 (defun supertag-view-stream--created-time (node)
   "Return NODE's creation value as an Emacs time, or nil."
-  (let ((value (plist-get node :created-at)))
-    (cond
-     ((stringp value) (ignore-errors (date-to-time value)))
-     ((or (listp value) (integerp value) (floatp value)) value))))
+  (supertag-node-created-time node))
 
 (defun supertag-view-stream--node-before-p (left right)
   "Return non-nil when LEFT should appear before RIGHT."
@@ -267,14 +266,12 @@ with neither selects every node."
          (supertag-view-api-list-entity-ids '(:type :nodes)))))))
 
 (defun supertag-view-stream--touched-time (node)
-  "Return the time NODE's own text last changed, or nil.
-Sync sets it; see `supertag-sync--touched-time'."
-  (let ((value (plist-get node :touched-at)))
-    (and (consp value) value)))
+  "Return the time NODE's own text last changed, or nil."
+  (supertag-node-touched-time node))
 
 (defun supertag-view-stream--day-of (time)
   "Return the local day of TIME as YYYY-MM-DD, or nil."
-  (and time (ignore-errors (format-time-string "%Y-%m-%d" time))))
+  (supertag-node-day time))
 
 (defun supertag-view-stream--day-label (day)
   "Return DAY, a YYYY-MM-DD string, with its weekday, in upper case."
@@ -303,15 +300,9 @@ last changed that day is touched.  Each node is drawn once, with the time
 of day it belongs by.  A group with no node is left out."
   (let* ((day (plist-get input :day))
          (newest-first (eq supertag-view-stream-order 'newest-first))
-         new touched)
-    (dolist (node nodes)
-      (cond
-       ((equal day (supertag-view-stream--day-of
-                    (supertag-view-stream--created-time node)))
-        (push node new))
-       ((equal day (supertag-view-stream--day-of
-                    (supertag-view-stream--touched-time node)))
-        (push node touched))))
+         (split (supertag-node-day-split day nodes))
+         (new (car split))
+         (touched (cdr split)))
     (let* ((label (supertag-view-stream--day-label day))
            (total (+ (length new) (length touched)))
            (limit (if (plist-member input :limit)

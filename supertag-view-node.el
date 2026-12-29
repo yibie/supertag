@@ -33,6 +33,7 @@
 (require 'supertag-semantic)
 (require 'wid-edit)
 (autoload 'supertag-view-stream "supertag-view-stream")
+(declare-function supertag-superchat-ask "supertag-superchat" (node-id question))
 (declare-function supertag-view-stream "supertag-view-stream" (&optional tag))
 (autoload 'supertag-view-tags "supertag-view-tags")
 (declare-function supertag-view-tags "supertag-view-tags" ())
@@ -359,6 +360,7 @@ You can customize this list to match your org-mode TODO keywords."
     (define-key map (kbd "g") #'supertag-view-node-refresh)
     (define-key map (kbd "q") #'supertag-view-node-quit)
     (define-key map (kbd "h") #'describe-mode)
+    (define-key map (kbd "?") #'supertag-superchat-ask)
     map)
   "Keymap for `supertag-view-node-mode'.")
 
@@ -369,6 +371,7 @@ You can customize this list to match your org-mode TODO keywords."
 
 TAB folds a chip or advances to a button; S-TAB goes back.
 g refreshes, h describes this mode, and q closes the Node View.
+? asks Superchat about this node.
 RET and mouse-1 visit entry targets."
   :group 'supertag
   :keymap supertag-view-node-mode-map

@@ -1,5 +1,26 @@
 * Changelog
 * [Unreleased]
+** Superchat can read the vault
+- With Superchat 2, =(supertag-superchat-enable)= offers four tools to
+  the model, whichever of the two packages loads first: =supertag_query= finds notes by a query,
+  =supertag_node= reads one, =supertag_schema= describes a tag and
+  =supertag_day= lists what was created and what was last changed on a day.
+  The model loads them with =load_tools= when a question needs them.
+- All four only read, so Superchat runs them without asking.  What they
+  return, titles, note text and file paths, goes to the model's provider.
+- =supertag-superchat-ask=, on =?= in a Stream and in Node View, asks
+  Superchat about one note: the note at point, the one Node View shows, or
+  the Org heading at point.  The prompt names the model; the note's title,
+  fields and text go with the question, in a new chat that you continue
+  there.  Nothing is written to the note.  It turns the four tools on.
+  An agent may no longer take =?= as an action key.
+- No tool writes.  Superchat shows the change of its own =edit= and
+  =write= before it asks, but asks about a plugin's tool with its arguments
+  only; a write to a note will wait until it can be shown.
+- =supertag-api-day= is the day's log as plain data, for any other host;
+  it leaves archived nodes out as the Stream of a day does.
+- =supertag-api-query= now gives each node's tags by name, not by tag ID.
+- Supertag still loads and works without Superchat.
 ** The Stream of a day is the day's log
 - =M-x supertag-view-stream-today= opens today, =supertag-view-stream-day=
   any day.  It shows the nodes created that day, then the nodes created

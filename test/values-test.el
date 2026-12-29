@@ -156,7 +156,9 @@ DRAWER is added to its property drawer, TEXT follows the drawer."
            "supertag-concept.el" "supertag-link.el" "supertag-mention.el"
            "supertag-summary.el"
            ;; Not a projected node: a template, a context plist, read entries.
-           "supertag-node.el" "supertag-ai.el" "supertag-query.el"))
+           "supertag-node.el" "supertag-ai.el" "supertag-query.el"
+           ;; The result of `supertag-api-node', which this reader made.
+           "supertag-superchat.el"))
         (root (file-name-directory (locate-library "supertag-meta.el")))
         found)
     (dolist (path (directory-files root t "\\`supertag.*\\.el\\'"))

@@ -140,6 +140,7 @@ Layer on `org-capture` auto-ID integration, custom promote templates, and view p
 | Similar notes | `curl` + Ollama or any OpenAI-compatible embedding server (LM Studio, vLLM, llama.cpp, etc.) |
 | Actions at point | [Embark](https://github.com/oantolin/embark) (actions register automatically when loaded) |
 | AI commands | `superchat` (1.x or 2) |
+| Your vault as tools of a chat agent | `superchat` 2, with `(supertag-superchat-enable)` in your configuration after Supertag loads: the model can query notes, read one, describe a tag and list a day's log. Read-only; what it reads (titles, note text, file paths) goes to your model provider without a question. `?` on a note in a Stream or in Node View (`M-x supertag-superchat-ask` at an Org heading) asks about that note in a new chat; the prompt names the model, and nothing is written to the note |
 | Summary panels & Stream agents | `superchat` or [gptel](https://github.com/karthink/gptel) (see `supertag-summary-provider`) |
 
 ---

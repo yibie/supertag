@@ -140,6 +140,7 @@ Emacs Org-mode 的轻量知识管理与标签系统：**免打扰记录，按需
 | 相似笔记 | `curl` + Ollama 或 OpenAI 兼容嵌入服务（LM Studio、vLLM、llama.cpp 等） |
 | 光标处操作 | [Embark](https://github.com/oantolin/embark)（加载后自动注册动作） |
 | AI 命令 | `superchat`（1.x 或 2） |
+| 让聊天代理把笔记库当工具用 | `superchat` 2，并在配置里 Supertag 加载之后调用 `(supertag-superchat-enable)`：模型可以查询笔记、读一条笔记、查看标签、列出某天的日志。只读；它读到的内容（标题、正文、文件路径）会不经询问发给你的模型服务商。在流或 Node View 里对一条笔记按 `?`（Org 标题上用 `M-x supertag-superchat-ask`），就在一个新聊天里就这条笔记提问；提示行写明发给哪个模型，不会往笔记里写任何东西 |
 | 汇总面板与 Stream 代理 | `superchat` 或 [gptel](https://github.com/karthink/gptel)（见 `supertag-summary-provider`） |
 
 ---

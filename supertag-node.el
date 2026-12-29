@@ -1352,6 +1352,39 @@ Returns a cons (POSITION . FILE-PATH) if found, nil otherwise."
         (when (and file-path (file-exists-p file-path))
           (cons (or position 1) file-path))))))
 
+;;; --- The day a node belongs to ---
+
+(defun supertag-node-created-time (node)
+  "Return NODE's creation value as an Emacs time, or nil."
+  (let ((value (plist-get node :created-at)))
+    (cond
+     ((stringp value) (ignore-errors (date-to-time value)))
+     ((or (listp value) (integerp value) (floatp value)) value))))
+
+(defun supertag-node-touched-time (node)
+  "Return the time NODE's own text last changed, or nil.
+Sync sets it; see `supertag-sync--touched-time'."
+  (let ((value (plist-get node :touched-at)))
+    (and (consp value) value)))
+
+(defun supertag-node-day (time)
+  "Return the local day of TIME as YYYY-MM-DD, or nil."
+  (and time (ignore-errors (format-time-string "%Y-%m-%d" time))))
+
+(defun supertag-node-day-split (day nodes)
+  "Return (NEW . TOUCHED), the NODES that belong to DAY, a YYYY-MM-DD string.
+A node created that day is new; a node created another day whose own text
+last changed that day is touched.  No node is in both.  Each list keeps
+the order of NODES."
+  (let (new touched)
+    (dolist (node nodes)
+      (cond
+       ((equal day (supertag-node-day (supertag-node-created-time node)))
+        (push node new))
+       ((equal day (supertag-node-day (supertag-node-touched-time node)))
+        (push node touched))))
+    (cons (nreverse new) (nreverse touched))))
+
 (when supertag-org-capture-auto-enable
   (supertag-enable-org-capture-integration))
 

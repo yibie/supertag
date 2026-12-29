@@ -137,7 +137,7 @@ on a tag's declaration: it declares the fields its own actions write.
   (schedule, remind, due, postpone) does an agent get such a key; otherwise
   it gets none, and never a side property standing in for the date.
 - **Enforced.** Keys are single characters and never shadow Stream's own
-  (`n p e v f u m g q`) or the agent's `R` and `C`.
+  (`n p e v f u m g q . , [ ]`) or the agent's `R` and `C`.
 - **Enforced.** After a write the Stream redraws and the cursor stays at the
   same row; the node moves, the cursor doesn't.
   (`…-action-writes-org-and-keeps-the-row`)

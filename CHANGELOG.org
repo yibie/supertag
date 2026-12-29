@@ -1,5 +1,23 @@
 * Changelog
 * [Unreleased]
+** The Stream of a day is the day's log
+- =M-x supertag-view-stream-today= opens today, =supertag-view-stream-day=
+  any day.  It shows the nodes created that day, then the nodes created
+  earlier whose own text last changed that day, each with its time of day.
+  Nothing is written for it and no link has to be kept by hand.  In a
+  Stream, =.= is today, =,= picks a day, =[= and =]= step one day; =f= and
+  =u= keep the day.
+- A node now carries =:touched-at=, the time sync last saw its own text
+  change: title, body, tags, fields, state, priority, planning dates or
+  properties.  An
+  edit that only moves the node, such as lines added above it, a child
+  edited under it or a full rescan, does not count.  A new node has none.
+- The time lives in the Store of this machine only.  It is the moment sync
+  saw the change, so a change pulled from another machine counts as the
+  day of the pull, and a node touched on several days shows on the last.
+  Nothing is known about changes made before this version.
+- Stream agents may no longer take the keys =.=, =,=, =[= or =]=; letters
+  and digits stay theirs.
 ** A long node's ending reaches the semantic index
 - The text embedded for a node is its title, its outline path, then its own
   body: the opening =supertag-semantic-max-chars= characters and, past

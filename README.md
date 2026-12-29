@@ -38,7 +38,7 @@ Lightweight knowledge management and tagging for Emacs Org-mode: **capture witho
 
 No forced review schedule—jump in whenever you want:
 
-- **Stream**: `M-x supertag-view-stream` browses all nodes newest-first. Press `f` to drill into a substream (keywords, `tag:prj`, `STATUS:todo`, or S-exp queries), `u` to step back, and `A` to toggle archived nodes.
+- **Stream**: `M-x supertag-view-stream` browses all nodes newest-first. Press `f` to drill into a substream (keywords, `tag:prj`, `STATUS:todo`, or S-exp queries), `u` to step back, and `A` to toggle archived nodes. `M-x supertag-view-stream-today` (or `.` in a Stream) is the day's log: what you created today and what you last touched today, with no link to write; `[` and `]` step a day, `,` picks one.
 - **Discovery**: `M-x supertag-discovery` surfaces random notes with full bodies; press `s` to search the entire vault and insert quotes back into your starting note.
 
 ---

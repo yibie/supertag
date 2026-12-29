@@ -787,7 +787,7 @@ SCHEDULED、DEADLINE 见下面\"计划日期\"。
 
 * 动作
 每个动作：(:key \"c\" :label \"按钮说明\" :field \"属性名\" :value 值)
-- :key 是一个字符，不能是 n p e v f u m g q R C（Stream 已经用了）。
+- :key 是一个字符，不能是 n p e v f u m g q . , [ ] R C（Stream 已经用了）。
 - :value 是 today（写今天，只用于 date）、created（写这条笔记的创建日期，只用于 date）、\
 choose（让用户从可选值里选一个）、ask（让用户自己输入一个值：date 弹出选日期，number 输入数字，\
 text 输入一行文字；choice 不用 ask，用 choose），或者一个字符串（直接写这个值，必须是这个属性的可选值或已有的值）。

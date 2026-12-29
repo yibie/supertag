@@ -1414,10 +1414,40 @@ Org timestamp."
           (time-convert (encode-time (list 0 minute hour day month year nil -1 nil))
                         'list))))))
 
+(defconst supertag-sync--written-props
+  '(:raw-value :title :tag-occurrences :todo :priority :scheduled :deadline
+    :content :properties :meta)
+  "Node properties that hold what the user wrote in the node itself.
+Tags are read as the tokens written in the text, not as the Tags they
+resolve to: creating or renaming a Tag elsewhere is no edit of this node.
+Where the node sits is left out: its position, outline path, level, parent
+and file all change when text above it or around it is edited.")
+
+(defun supertag-sync--written-text (node)
+  "Return one string of what the user wrote in NODE.
+Two nodes with the same string differ, at most, in where they sit."
+  (mapconcat (lambda (key) (supertag--node-hash--value node key))
+             supertag-sync--written-props
+             "\x1f"))
+
+(defun supertag-sync--touched-time (existing props)
+  "Return the time PROPS should carry as :touched-at, or nil.
+EXISTING is the node as the Store holds it, nil for a new node.  A node is
+touched when what the user wrote in it changes; then the time is now.
+Otherwise it keeps the time it had, so a rescan, or an edit elsewhere in
+the file that only moves the node, leaves it alone.  A new node has none:
+its creation time already says when it appeared."
+  (when existing
+    (if (string= (supertag-sync--written-text existing)
+                 (supertag-sync--written-text props))
+        (plist-get existing :touched-at)
+      (supertag-current-time))))
+
 (defun supertag-db-add-with-hash (id props &optional counters)
   "Add node with ID and PROPS to database, including hash value.
 The creation time is the one the node's CREATED property names; a node
 without that property keeps the creation time it already has.
+The node is given :touched-at as `supertag-sync--touched-time' decides.
 This function also handles tag resolution and reference relations.
 COUNTERS is an optional plist for tracking statistics."
   (let ((existing (supertag-node-get id)))
@@ -1425,6 +1455,10 @@ COUNTERS is an optional plist for tracking statistics."
                                 (plist-get existing :created-at))))
       (setq props (plist-put (copy-sequence props) :created-at created-at)))
     (setq props (supertag-sync--resolve-node-tag-occurrences props))
+    ;; PROPS replace the stored node whole, so the time is carried here.
+    ;; After resolving, so both sides hold their tags as sanitized tokens.
+    (when-let* ((touched-at (supertag-sync--touched-time existing props)))
+      (setq props (plist-put (copy-sequence props) :touched-at touched-at)))
     (let ((node-hash (supertag-sync--projected-hash props)))
       ;; :parsed-hash is a note from the parser process, not a node property.
       (when (plist-member props :parsed-hash)

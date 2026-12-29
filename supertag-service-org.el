@@ -1712,6 +1712,14 @@ In a capture draft do nothing; see `supertag-service-org--capture-draft-p'."
                               node-id
                               (lambda (node)
                                 (let ((copy (copy-sequence node)))
+                                  ;; This path writes the tags without the
+                                  ;; projection that sets :touched-at, and a
+                                  ;; tag added or removed is an edit of the
+                                  ;; node's own text.
+                                  (unless (equal (plist-get node :tag-occurrences)
+                                                 (plist-get membership :tag-occurrences))
+                                    (setq copy (plist-put copy :touched-at
+                                                          (supertag-current-time))))
                                   (dolist (key '(:tag-occurrences :tags :unresolved-tags))
                                     (setq copy
                                           (plist-put copy key

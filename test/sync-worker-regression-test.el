@@ -30,6 +30,7 @@
   "Return NODE without wall-clock fields that differ between test runs."
   (let ((copy (copy-tree node)))
     (setq copy (plist-put copy :created-at nil))
+    (setq copy (plist-put copy :touched-at nil))
     (plist-put copy :modified-at nil)))
 
 (ert-deftest supertag-sync-verify-file-nodes-skips-when-guarded ()

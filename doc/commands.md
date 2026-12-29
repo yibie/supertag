@@ -19,6 +19,7 @@ Every entry below can be invoked directly via `M-x` (`org-capture` is built into
 | Capture & Organize | `supertag-tag-rename` / `supertag-delete-tag-everywhere` | Rename or delete a tag across the vault |
 | View & Review | `supertag-view-node` | Open Node View (unlinked mentions, similar notes, etc.) |
 | View & Review | `supertag-view-stream` / `supertag-view-stream-find` | Open full stream / query stream (`f` to narrow, `u` to go back) |
+| View & Review | `supertag-view-stream-today` / `supertag-view-stream-day` | Open the stream of today / of one day: the nodes created that day, then older nodes last touched that day (in a Stream, `.` today, `,` pick a day, `[` `]` step a day) |
 | View & Review | `supertag-stream-agent-open` | Open a Stream agent view from any Org file |
 | View & Review | `supertag-discovery` | Browse random full-body notes; `s` searches vault and inserts quotes back |
 | View & Review | `supertag-mention-mode` | Highlight known concept titles and aliases inline (read-only hints) |

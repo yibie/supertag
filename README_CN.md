@@ -38,7 +38,7 @@ Emacs Org-mode 的轻量知识管理与标签系统：**免打扰记录，按需
 
 不做强制复习排期，需要时直接切入：
 
-- **流视图（Stream）**：`M-x supertag-view-stream` 按时间倒序浏览全库；按 `f` 实时下钻子流（支持关键词、`tag:prj`、`STATUS:todo` 与 S-exp 查询），`u` 返回上级，`A` 切换显示归档节点。
+- **流视图（Stream）**：`M-x supertag-view-stream` 按时间倒序浏览全库；按 `f` 实时下钻子流（支持关键词、`tag:prj`、`STATUS:todo` 与 S-exp 查询），`u` 返回上级，`A` 切换显示归档节点。`M-x supertag-view-stream-today`（或在流里按 `.`）就是当天的日志：今天新建的，加上今天最后改动过的，不用手写任何链接；`[` `]` 前后翻一天，`,` 选日期。
 - **随机漫游（Discovery）**：`M-x supertag-discovery` 随机呈现笔记完整正文；按 `s` 全库搜索，看中的片段直接插回原笔记。
 
 ---

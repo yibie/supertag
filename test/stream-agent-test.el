@@ -714,6 +714,15 @@ two contact files; work.org declares TIER_ALL itself."
     (and (re-search-forward (concat "^\\* " heading) nil t)
          (org-entry-get nil key))))
 
+;; `stream-agent.md' 6: an action never shadows a key of the Stream.
+(ert-deftest supertag-stream-agent-refuses-the-keys-of-the-day ()
+  "The day keys are the Stream's; letters such as d stay free for agents."
+  (let ((reserved (supertag-stream-agent--reserved-keys)))
+    (dolist (key '("." "," "[" "]" "n" "q" "R" "C"))
+      (should (member key reserved)))
+    (dolist (key '("d" "s" "t" "1"))
+      (should-not (member key reserved)))))
+
 (ert-deftest supertag-stream-agent-puts-a-note-on-a-day ()
   "SCHEDULED and DEADLINE are written undeclared, as Org dates, and the view sees them."
   (supertag-stream-agent-test-with-vault

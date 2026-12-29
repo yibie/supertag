@@ -5,6 +5,11 @@
 ;; Stream View presents every node carrying a tag (or one of its transitive
 ;; `:extends` descendants) as a chronological title list.  The buffer is a
 ;; normal View Runtime instance rendered through the existing Widget DSL.
+;;
+;; A Stream of one day is the day's log: the nodes created that day, then
+;; the nodes written before it and last touched that day.  Nothing is
+;; written for it; it reads the creation time and `:touched-at', the time
+;; sync last saw the node's own text change.
 
 
 ;; Commands: supertag-view-stream-mode, supertag-view-stream-edit-mode, supertag-view-stream,
@@ -12,13 +17,15 @@
 ;; supertag-view-stream-open-node-view, supertag-view-stream-edit,
 ;; supertag-view-stream-edit-finish, supertag-view-stream-edit-abort, supertag-view-stream-quit,
 ;; supertag-view-stream-all, supertag-view-stream-find, supertag-view-stream-up,
-;; supertag-view-stream-more.
-;; Dependencies: cl-lib, org, subr-x, time-date, supertag-node, supertag-services-sync,
+;; supertag-view-stream-more, supertag-view-stream-day, supertag-view-stream-today,
+;; supertag-view-stream-day-previous, supertag-view-stream-day-next.
+;; Dependencies: cl-lib, org, seq, subr-x, time-date, supertag-node, supertag-services-sync,
 ;; supertag-service-org, supertag-view-framework, supertag-view-node.
 ;;; Code:
 
 (require 'cl-lib)
 (require 'org)
+(require 'seq)
 (require 'subr-x)
 (require 'time-date)
 (require 'supertag-node)
@@ -172,6 +179,11 @@ the selected node's, which stays visible inside it."
     (define-key map (kbd "F") #'supertag-view-query-edit-stream)
     (define-key map (kbd "u") #'supertag-view-stream-up)
     (define-key map (kbd "m") #'supertag-view-stream-more)
+    ;; Day keys are punctuation: agents take letters such as `d'.
+    (define-key map (kbd ",") #'supertag-view-stream-day)
+    (define-key map (kbd ".") #'supertag-view-stream-today)
+    (define-key map (kbd "[") #'supertag-view-stream-day-previous)
+    (define-key map (kbd "]") #'supertag-view-stream-day-next)
     (define-key map (kbd "g") #'supertag-view-refresh)
     (define-key map (kbd "A") #'supertag-view-toggle-archived)
     (define-key map (kbd "q") #'supertag-view-stream-quit)
@@ -254,12 +266,95 @@ with neither selects every node."
          (lambda (id) (and (stringp id) (not (string-empty-p id))))
          (supertag-view-api-list-entity-ids '(:type :nodes)))))))
 
+(defun supertag-view-stream--touched-time (node)
+  "Return the time NODE's own text last changed, or nil.
+Sync sets it; see `supertag-sync--touched-time'."
+  (let ((value (plist-get node :touched-at)))
+    (and (consp value) value)))
+
+(defun supertag-view-stream--day-of (time)
+  "Return the local day of TIME as YYYY-MM-DD, or nil."
+  (and time (ignore-errors (format-time-string "%Y-%m-%d" time))))
+
+(defun supertag-view-stream--day-label (day)
+  "Return DAY, a YYYY-MM-DD string, with its weekday, in upper case."
+  (upcase (format-time-string "%Y-%m-%d %a" (date-to-time (concat day " 00:00")))))
+
+(defun supertag-view-stream--day-rows (nodes time-fn newest-first)
+  "Return a row (NODE . \"HH:MM\") for each of NODES, ordered by TIME-FN.
+TIME-FN gives the time a node belongs to the day by."
+  (mapcar (lambda (node)
+            (cons node (format-time-string "%H:%M" (funcall time-fn node))))
+          (sort (copy-sequence nodes)
+                (lambda (left right)
+                  (let ((left-time (funcall time-fn left))
+                        (right-time (funcall time-fn right)))
+                    (if (time-equal-p left-time right-time)
+                        (string< (or (plist-get left :id) "")
+                                 (or (plist-get right :id) ""))
+                      (if newest-first
+                          (time-less-p right-time left-time)
+                        (time-less-p left-time right-time))))))))
+
+(defun supertag-view-stream--day-state (input nodes archived-hidden)
+  "Return the state of the Stream of INPUT's day, taken from NODES.
+A node created that day is new; a node created another day whose own text
+last changed that day is touched.  Each node is drawn once, with the time
+of day it belongs by.  A group with no node is left out."
+  (let* ((day (plist-get input :day))
+         (newest-first (eq supertag-view-stream-order 'newest-first))
+         new touched)
+    (dolist (node nodes)
+      (cond
+       ((equal day (supertag-view-stream--day-of
+                    (supertag-view-stream--created-time node)))
+        (push node new))
+       ((equal day (supertag-view-stream--day-of
+                    (supertag-view-stream--touched-time node)))
+        (push node touched))))
+    (let* ((label (supertag-view-stream--day-label day))
+           (total (+ (length new) (length touched)))
+           (limit (if (plist-member input :limit)
+                      (plist-get input :limit)
+                    supertag-view-stream-max-nodes))
+           ;; A bulk edit can touch a whole vault in one day.  New nodes
+           ;; are kept first, then as many touched ones as the limit allows.
+           (room (if (integerp limit) (max limit 0) total))
+           (new-rows (seq-take (supertag-view-stream--day-rows
+                                new #'supertag-view-stream--created-time
+                                newest-first)
+                               room))
+           (touched-rows (seq-take (supertag-view-stream--day-rows
+                                    touched #'supertag-view-stream--touched-time
+                                    newest-first)
+                                   (- room (length new-rows))))
+           (groups
+            (delq nil
+                  (list (and new-rows (cons (concat label " / NEW") new-rows))
+                        (and touched-rows
+                             (cons (concat label " / TOUCHED") touched-rows)))))
+           (shown (mapcar #'car (append new-rows touched-rows))))
+      (append (list :tag (plist-get input :tag)
+                    :query (plist-get input :query)
+                    :day day
+                    :total total
+                    :archived-hidden archived-hidden
+                    :nodes shown)
+              (and groups (list :arrangement (list :groups groups)))))))
+
 (defun supertag-view-stream--build-state (input)
   "Build data-only Stream state from Runtime INPUT."
   (let ((tag (plist-get input :tag)))
     (when (and (plist-member input :tag)
                (not (and (stringp tag) (not (string-empty-p tag)))))
       (user-error "Stream View requires a tag"))
+    (if (plist-get input :day)
+        ;; A day has its own two groups, so an agent's arrangement, and
+        ;; with it the agent's keys, does not apply to it.
+        (let ((visible (supertag-node-hide-archived
+                        (supertag-view-api-get-entities
+                         :nodes (supertag-view-stream--input-ids input)))))
+          (supertag-view-stream--day-state input (car visible) (cdr visible)))
     (let* ((newest-first (eq supertag-view-stream-order 'newest-first))
            ;; Org keeps archived entries out of daily views.
            (visible (supertag-node-hide-archived
@@ -285,7 +380,7 @@ with neither selects every node."
                            (t (last nodes (max limit 0)))))))
         (if supertag-view-stream-arrange-function
             (funcall supertag-view-stream-arrange-function input state)
-          state)))))
+          state))))))
 
 (defun supertag-view-stream--node-title (node)
   "Return the display title for NODE."
@@ -409,13 +504,18 @@ together."
 (defun supertag-view-stream--label (input)
   "Return the text that names the stream INPUT selects.
 INPUT is a Runtime input or a state; both carry `:tag' and `:query'."
-  (let ((tag (plist-get input :tag))
-        (query (plist-get input :query)))
+  (let* ((tag (plist-get input :tag))
+         (query (plist-get input :query))
+         (day (plist-get input :day))
+         (scope (cond
+                 ((and tag query)
+                  (format "#%s  %S" (supertag-view-stream--tag-label tag) query))
+                 (tag (concat "#" (supertag-view-stream--tag-label tag)))
+                 (query (format "%S" query)))))
     (cond
-     ((and tag query)
-      (format "#%s  %S" (supertag-view-stream--tag-label tag) query))
-     (tag (concat "#" (supertag-view-stream--tag-label tag)))
-     (query (format "%S" query))
+     ((and day scope) (format "%s  %s" day scope))
+     (day day)
+     (scope scope)
      (t "all"))))
 
 (defun supertag-view-stream--date-group-widget (group)
@@ -515,11 +615,14 @@ See `supertag-view-stream-arrange-function'."
   "Return a Stream buffer name for INPUT."
   (let ((tag (and (plist-get input :tag)
                   (supertag-view-stream--tag-label (plist-get input :tag))))
-        (query (plist-get input :query)))
+        (query (plist-get input :query))
+        ;; One buffer for every day, so stepping through days reuses it.
+        (day (if (plist-get input :day) "day " "")))
     (cond
-     ((and tag query) (format "*Supertag Stream: %s %S*" tag query))
-     (tag (format "*Supertag Stream: %s*" tag))
-     (query (format "*Supertag Stream: %S*" query))
+     ((and tag query) (format "*Supertag Stream: %s%s %S*" day tag query))
+     (tag (format "*Supertag Stream: %s%s*" day tag))
+     (query (format "*Supertag Stream: %s%S*" day query))
+     ((plist-get input :day) "*Supertag Stream: day*")
      (t "*Supertag Stream*"))))
 
 (defun supertag-view-stream--resolve-main-buffer ()
@@ -689,38 +792,49 @@ open the stream of TAG and every tag that extends it."
 (define-obsolete-function-alias 'supertag-view-stream-all
   #'supertag-view-stream "0.4.0")
 
+(defun supertag-view-stream--day-input (input)
+  "Return INPUT's day as an input plist, or nil when it has none."
+  (when-let* ((day (plist-get input :day)))
+    (list :day day)))
+
 (defun supertag-view-stream--narrowed (input condition)
   "Return INPUT narrowed by query CONDITION.
 Conditions accumulate in one top-level `and', so each narrowing adds one
 and `supertag-view-stream-up' removes the last.  One tag asked of the
-stream of every node opens that tag's own stream."
-  (if (and (null (plist-get input :tag))
-           (null (plist-get input :query))
-           (eq (car-safe condition) 'tag)
-           (stringp (cadr condition))
-           (null (cddr condition)))
-      (list :tag (cadr condition))
-    (let* ((query (plist-get input :query))
-           (query (cond
-                   ((null query) condition)
-                   ((eq (car-safe query) 'and) (append query (list condition)))
-                   (t (list 'and query condition))))
-           (tag (plist-get input :tag)))
-      (append (and tag (list :tag tag)) (list :query query)))))
+stream of every node opens that tag's own stream.  A day stays the day."
+  (let ((day (supertag-view-stream--day-input input)))
+    (if (and (null (plist-get input :tag))
+             (null (plist-get input :query))
+             (eq (car-safe condition) 'tag)
+             (stringp (cadr condition))
+             (null (cddr condition)))
+        (append (list :tag (cadr condition)) day)
+      (let* ((query (plist-get input :query))
+             (query (cond
+                     ((null query) condition)
+                     ((eq (car-safe query) 'and) (append query (list condition)))
+                     (t (list 'and query condition))))
+             (tag (plist-get input :tag)))
+        (append (and tag (list :tag tag)) (list :query query) day)))))
 
 (defun supertag-view-stream--widened (input)
   "Return the input of the stream INPUT was narrowed from, or `none'.
-Dropping the last condition gives the parent; a stream of one tag came
-from the stream of every node, which has no parent."
+Dropping the last condition gives the parent and keeps the day; a stream
+of one tag, or of one day, came from the stream of every node, which has
+no parent."
   (let ((tag (plist-get input :tag))
-        (query (plist-get input :query)))
+        (query (plist-get input :query))
+        (day (supertag-view-stream--day-input input)))
     (cond
      ((and (eq (car-safe query) 'and) (cddr query))
       (let ((kept (butlast (cdr query))))
         (append (and tag (list :tag tag))
-                (list :query (if (cdr kept) (cons 'and kept) (car kept))))))
-     (query (and tag (list :tag tag)))
-     (tag nil)
+                (list :query (if (cdr kept) (cons 'and kept) (car kept)))
+                day)))
+     (query (append (and tag (list :tag tag)) day))
+     (tag day)
+     ;; A day with no other condition came from the stream of every node.
+     (day nil)
      (t 'none))))
 
 (defun supertag-view-stream--read-condition (guided)
@@ -791,6 +905,69 @@ argument GUIDED the condition is built step by step from prompts."
      parent
      (buffer-local-value 'supertag-view-stream--origin-window-configuration
                          main))))
+
+;;; The Stream of one day
+
+(defun supertag-view-stream--current-input ()
+  "Return (INPUT . ORIGIN) of the Stream at hand, or nil outside one."
+  (when-let* ((main (supertag-view-stream--resolve-main-buffer)))
+    (cons (plist-get (buffer-local-value 'supertag-view--instance main) :input)
+          (buffer-local-value
+           'supertag-view-stream--origin-window-configuration main))))
+
+(defun supertag-view-stream--open-day (day)
+  "Open the Stream of DAY, a YYYY-MM-DD string.
+In a Stream the tag and the conditions at hand are kept; elsewhere the day
+is taken from every node."
+  (unless (and (stringp day)
+               (string-match-p
+                "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\'" day))
+    (user-error "A day is written YYYY-MM-DD, got %S" day))
+  (let* ((current (supertag-view-stream--current-input))
+         (input (copy-sequence (car current))))
+    ;; `m' raised the limit for the Stream it was pressed in, not this day.
+    (cl-remf input :limit)
+    (supertag-view-stream--open (plist-put input :day day) (cdr current))))
+
+;;;###autoload
+(defun supertag-view-stream-day (day)
+  "Open the Stream of DAY: what was created and what was touched that day.
+DAY is a YYYY-MM-DD string; interactively it is read as Org reads a date,
+so `-1' is yesterday and `+2d' the day after tomorrow.  A node is touched
+on the day its own text last changed, so one edited on several days shows
+on the last of them only."
+  (interactive (list (org-read-date nil nil nil "Stream of day: ")))
+  (supertag-view-stream--open-day day))
+
+;;;###autoload
+(defun supertag-view-stream-today ()
+  "Open the Stream of today.  See `supertag-view-stream-day'."
+  (interactive)
+  (supertag-view-stream--open-day (format-time-string "%Y-%m-%d")))
+
+(defun supertag-view-stream--step-day (days)
+  "Open the Stream DAYS after the day at hand, or after today."
+  (let* ((day (or (plist-get (car (supertag-view-stream--current-input)) :day)
+                  (format-time-string "%Y-%m-%d")))
+         (time (date-to-time (concat day " 12:00"))))
+    (supertag-view-stream--open-day
+     (format-time-string "%Y-%m-%d" (time-add time (* days 86400))))))
+
+(defun supertag-view-stream-day-previous ()
+  "Open the Stream of the day before the one shown, or of yesterday."
+  (declare (completion (lambda (_command buffer)
+                         (supertag-view--context-p buffer 'stream))))
+  (interactive)
+  (supertag-view--require-context 'stream)
+  (supertag-view-stream--step-day -1))
+
+(defun supertag-view-stream-day-next ()
+  "Open the Stream of the day after the one shown, or of tomorrow."
+  (declare (completion (lambda (_command buffer)
+                         (supertag-view--context-p buffer 'stream))))
+  (interactive)
+  (supertag-view--require-context 'stream)
+  (supertag-view-stream--step-day 1))
 
 (defun supertag-view-stream--move (delta)
   "Move DELTA nodes in the current Stream."

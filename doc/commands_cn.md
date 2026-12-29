@@ -19,6 +19,7 @@
 | 记录与整理 | `supertag-tag-rename` / `supertag-delete-tag-everywhere` | 全库重命名或删除标签 |
 | 查看与回顾 | `supertag-view-node` | 打开节点侧栏（查看未链接提及、相似笔记等） |
 | 查看与回顾 | `supertag-view-stream` / `supertag-view-stream-find` | 打开全库时间流 / 条件过滤流（`f` 下钻，`u` 返回） |
+| 查看与回顾 | `supertag-view-stream-today` / `supertag-view-stream-day` | 打开今天 / 某一天的流：当天新建的节点，加上当天最后改动过的旧节点（流里按 `.` 今天，`,` 选日期，`[` `]` 前后一天） |
 | 查看与回顾 | `supertag-stream-agent-open` | 在任意 Org 文件中直接打开嵌入式代理流 |
 | 查看与回顾 | `supertag-discovery` | 随机浏览完整笔记；`s` 搜全库并将引用插回原笔记 |
 | 查看与回顾 | `supertag-mention-mode` | 在正文高亮已知概念与别名（只读提示，不改文件） |

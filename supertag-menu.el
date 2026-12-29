@@ -54,6 +54,7 @@
 (declare-function supertag-view-node "supertag-view-node" ())
 (declare-function supertag-view-stream "supertag-view-stream" (&optional tag-id))
 (declare-function supertag-view-stream-find "supertag-view-stream" (&optional guided))
+(declare-function supertag-view-stream-today "supertag-view-stream" ())
 (declare-function supertag-stream-agent-open "supertag-stream-agent" (name))
 
 ;; Tag, Node and Link commands (loaded through their feature wrappers)
@@ -133,6 +134,10 @@ errors propagate unchanged. DOC is the generated wrapper's docstring."
 (supertag-menu--defwrapper supertag-menu--view-stream
   supertag-view-stream supertag-view-stream
   "Open `supertag-view-stream', loading its feature first if needed.")
+
+(supertag-menu--defwrapper supertag-menu--view-stream-today
+  supertag-view-stream supertag-view-stream-today
+  "Open `supertag-view-stream-today', loading its feature first if needed.")
 
 (supertag-menu--defwrapper supertag-menu--stream-agent-open
   supertag-stream-agent supertag-stream-agent-open
@@ -345,6 +350,7 @@ errors propagate unchanged. DOC is the generated wrapper's docstring."
     ("s" "Discovery"           supertag-menu--discovery)
     ("n" "Find node"           supertag-menu--find-node)
     ("t" "Stream"              supertag-menu--view-stream)
+    ("d" "Stream of today"     supertag-menu--view-stream-today)
     ("a" "Stream of an agent"  supertag-menu--stream-agent-open)
     ("v" "Node view"           supertag-menu--view-node)
     ("V" "More find & view..." supertag-menu-find-more)]
